@@ -1,0 +1,135 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RolUsuario {
+  USUARIO
+  PRESTADOR
+  ADMIN
+}
+
+enum TipoTokenSeguridad {
+  OTP_REGISTRO
+  OTP_LOGIN
+  RESET_PASSWORD
+}
+
+model Ubicacion {
+  id           Int         @id @default(autoincrement())
+  pais         String      @default("Argentina")
+  provincia    String
+  localidad    String
+  codigoPostal String      @map("codigo_postal")
+  radio        Int         @default(10)
+  prestadores  Prestador[]
+  usuarios     Usuario[]
+
+  @@index([provincia, localidad])
+  @@index([codigoPostal])
+  @@map("ubicaciones")
+}
+
+model Categoria {
+  id          Int         @id @default(autoincrement())
+  slug        String      @unique
+  nombre      String      @unique
+  prestadores Prestador[]
+
+  @@map("categorias")
+}
+
+model Prestador {
+  id               Int        @id @default(autoincrement())
+  nombre           String
+  apellido         String
+  fotoUrl          String?    @map("foto_url")
+  matricula        String?
+  aniosExperiencia Int        @default(0) @map("anios_experiencia")
+  acercaDe         String     @default("") @map("acerca_de")
+  ofreceGarantia   Boolean    @default(false) @map("ofrece_garantia")
+  categoriaId      Int        @map("categoria_id")
+  ubicacionId      Int?       @map("ubicacion_id")
+  telefonoCodPais  String     @default("+54") @map("telefono_cod_pais")
+  telefonoCodArea  String     @default("11") @map("telefono_cod_area")
+  telefonoNro      String     @default("") @map("telefono_nro")
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
+  categoria        Categoria  @relation(fields: [categoriaId], references: [id], onDelete: Restrict)
+  ubicacion        Ubicacion? @relation(fields: [ubicacionId], references: [id], onDelete: SetNull)
+  usuario          Usuario?
+  resenas          Resena[]
+
+  @@index([categoriaId])
+  @@index([ubicacionId])
+  @@index([nombre, apellido])
+  @@map("prestadores")
+}
+
+model Usuario {
+  id                       Int              @id @default(autoincrement())
+  nombre                   String
+  apellido                 String
+  email                    String           @unique
+  passwordHash             String           @map("password_hash")
+  rol                      RolUsuario       @default(USUARIO)
+  emailVerificado          Boolean          @default(false) @map("email_verificado")
+  prestadorId              Int?             @unique @map("prestador_id")
+  ubicacionId              Int?             @map("ubicacion_id")
+  telefonoCodPais          String?          @map("telefono_cod_pais")
+  telefonoCodArea          String?          @map("telefono_cod_area")
+  telefonoNro              String?          @map("telefono_nro")
+  fechaNacimiento          String?          @map("fecha_nacimiento")
+  preguntaSecreta          String?          @map("pregunta_secreta")
+  respuestaSecretaHash     String?          @map("respuesta_secreta_hash")
+  intentosFallidosPassword Int              @default(0) @map("intentos_fallidos_password")
+  bloqueadoHasta           DateTime?        @map("bloqueado_hasta")
+  debeCambiarPassword      Boolean          @default(false) @map("debe_cambiar_password")
+  createdAt                DateTime         @default(now()) @map("created_at")
+  updatedAt                DateTime         @updatedAt @map("updated_at")
+  prestador                Prestador?       @relation(fields: [prestadorId], references: [id], onDelete: SetNull)
+  ubicacion                Ubicacion?       @relation(fields: [ubicacionId], references: [id], onDelete: SetNull)
+  resenas                  Resena[]
+  tokensSeguridad          TokenSeguridad[]
+
+  @@index([rol])
+  @@index([ubicacionId])
+  @@map("usuarios")
+}
+
+model Resena {
+  id           Int       @id @default(autoincrement())
+  prestadorId  Int       @map("prestador_id")
+  usuarioId    Int       @map("usuario_id")
+  calificacion Int
+  comentario   String
+  createdAt    DateTime  @default(now()) @map("created_at")
+  prestador    Prestador @relation(fields: [prestadorId], references: [id], onDelete: Cascade)
+  usuario      Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+
+  @@index([prestadorId])
+  @@index([usuarioId])
+  @@index([calificacion])
+  @@index([createdAt])
+  @@map("resenas")
+}
+
+model TokenSeguridad {
+  id         Int                @id @default(autoincrement())
+  usuarioId  Int                @map("usuario_id")
+  tipo       TipoTokenSeguridad
+  codigoHash String             @map("codigo_hash")
+  expiraEn   DateTime           @map("expira_en")
+  usadoEn    DateTime?          @map("usado_en")
+  intentos   Int                @default(0)
+  createdAt  DateTime           @default(now()) @map("created_at")
+  usuario    Usuario            @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+
+  @@index([usuarioId, tipo])
+  @@index([codigoHash])
+  @@map("tokens_seguridad")
+}
