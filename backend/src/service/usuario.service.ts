@@ -12,6 +12,7 @@ import {
     usuarioRepositorySingleton,
 } from '../repository/usuario.repository';
 import { PrestadorService } from './prestador.service';
+import { jwtServiceSingleton } from './jwt.service';
 
 export const MAX_INTENTOS_FALLIDOS_PASSWORD = 3;
 export const DURACION_BLOQUEO_MS = 30 * 60 * 1000; // 30 minutos
@@ -326,8 +327,17 @@ export class UsuarioService {
             }
         }
 
+        const debeCambiarPassword = Boolean(user.debeCambiarPassword);
+        const token = jwtServiceSingleton.firmarToken({
+            id: user.id,
+            email: user.email,
+            rol: user.rol,
+            ...(prestadorId !== null ? { prestadorId } : {}),
+            debeCambiarPassword,
+        });
+
         return {
-            token: 'jwt-falso-simulado-12345',
+            token,
             usuario: {
                 id: user.id,
                 nombre: user.nombre,
@@ -335,7 +345,7 @@ export class UsuarioService {
                 email: user.email,
                 rol: user.rol,
                 prestadorId,
-                debeCambiarPassword: Boolean(user.debeCambiarPassword),
+                debeCambiarPassword,
             },
         };
     }
