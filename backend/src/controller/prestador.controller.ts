@@ -108,17 +108,18 @@ export class PrestadorController {
             return;
         }
 
-        const rolHeader =
-            typeof req.headers?.['x-usuario-rol'] === 'string'
+        const rolAutenticado =
+            req.usuario?.rol ??
+            (typeof req.headers?.['x-usuario-rol'] === 'string'
                 ? req.headers['x-usuario-rol'].trim().toUpperCase()
-                : undefined;
+                : undefined);
 
         const emailLimpio =
             typeof email === 'string' && email.trim() !== ''
                 ? email.trim().toLowerCase()
                 : undefined;
 
-        if (rolHeader === 'ADMIN' && !emailLimpio) {
+        if (rolAutenticado === 'ADMIN' && !emailLimpio) {
             res.status(400).json({
                 codigo: 400,
                 msj: 'El correo electrónico del prestador es obligatorio para generar y enviar sus credenciales de acceso',

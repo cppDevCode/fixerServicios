@@ -1,6 +1,23 @@
 import { Request, Response, NextFunction } from 'express';
 import { RespuestaApi } from '../interfaces/respuestaApi.interface';
+import { RolUsuario } from '../interfaces/usuario.interface';
 import { usuarioRepositorySingleton } from '../repository/usuario.repository';
+import {
+    ErrorAutenticacionJwt,
+    extraerTokenBearer,
+    IUsuarioAutenticadoJwt,
+    jwtServiceSingleton,
+    tieneEstructuraJwtCompacto,
+} from '../service/jwt.service';
+
+declare global {
+    // eslint-disable-next-line @typescript-eslint/no-namespace
+    namespace Express {
+        interface Request {
+            usuario?: IUsuarioAutenticadoJwt;
+        }
+    }
+}
 
 function obtenerCabecera(req: Request, nombre: string): string | undefined {
     const valor = req.headers[nombre];
@@ -12,18 +29,178 @@ function obtenerCabecera(req: Request, nombre: string): string | undefined {
         : undefined;
 }
 
+function esModoJwtEstricto(): boolean {
+    return process.env.JWT_STRICT_MODE?.trim().toLowerCase() === 'true';
+}
+
+function responderNoAutenticado(res: Response, mensaje: string): void {
+    res.status(401).json({
+        codigo: 401,
+        msj: mensaje,
+        datos: null,
+        code: 401,
+        msg: mensaje,
+        data: null,
+    });
+}
+
+function responderAccesoDenegado(res: Response, mensaje: string): void {
+    res.status(403).json({
+        codigo: 403,
+        msj: mensaje,
+        datos: null,
+        code: 403,
+        msg: mensaje,
+        data: null,
+    });
+}
+
+/**
+ * Middleware estricto de autenticación JWT (Bearer).
+ * Exige siempre un token JWT válido, inyecta `req.usuario` o responde 401.
+ */
+export function autenticarJWT(
+    req: Request,
+    res: Response,
+    next: NextFunction
+): void {
+    try {
+        const token = extraerTokenBearer(req.headers.authorization);
+        if (!token) {
+            responderNoAutenticado(
+                res,
+                'No autenticado: se requiere token Bearer de sesión'
+            );
+            return;
+        }
+
+        req.usuario = jwtServiceSingleton.verificarToken(token);
+        next();
+    } catch (error: unknown) {
+        const mensaje =
+            error instanceof ErrorAutenticacionJwt
+                ? error.message
+                : 'Token de autenticación inválido';
+        responderNoAutenticado(res, mensaje);
+    }
+}
+
+/**
+ * Middleware estricto de control de acceso basado en roles (RBAC).
+ * Verifica la sesión JWT (si aún no fue validada) y comprueba que el rol
+ * del usuario pertenezca al conjunto de roles autorizados.
+ */
+export function autorizarRoles(...rolesPermitidos: RolUsuario[]) {
+    const conjuntoPermitidos = new Set<RolUsuario>(rolesPermitidos);
+
+    return (req: Request, res: Response, next: NextFunction): void => {
+        if (!req.usuario) {
+            try {
+                const token = extraerTokenBearer(req.headers.authorization);
+                if (!token) {
+                    responderNoAutenticado(
+                        res,
+                        'No autenticado: se requiere token Bearer de sesión'
+                    );
+                    return;
+                }
+                req.usuario = jwtServiceSingleton.verificarToken(token);
+            } catch (error: unknown) {
+                const mensaje =
+                    error instanceof ErrorAutenticacionJwt
+                        ? error.message
+                        : 'Token de autenticación inválido';
+                responderNoAutenticado(res, mensaje);
+                return;
+            }
+        }
+
+        if (!conjuntoPermitidos.has(req.usuario.rol)) {
+            responderAccesoDenegado(
+                res,
+                `Acceso denegado: se requiere uno de los roles [${rolesPermitidos.join(', ')}]`
+            );
+            return;
+        }
+
+        next();
+    };
+}
+
+interface IIdentidadResuelta {
+    usuario?: IUsuarioAutenticadoJwt;
+}
+
+/**
+ * Resuelve la identidad autenticada priorizando criptográficamente el JWT Bearer.
+ * En modo estricto (`JWT_STRICT_MODE=true`), rechaza peticiones sin Bearer válido.
+ * En modo transicional (Etapas 1-2), permite cabeceras legacy `x-usuario-*` cuando
+ * no se envía un JWT compacto real para preservar compatibilidad con suites existentes.
+ */
+function resolverIdentidadTransicional(req: Request): IIdentidadResuelta {
+    if (req.usuario) {
+        return { usuario: req.usuario };
+    }
+
+    const token = extraerTokenBearer(req.headers.authorization);
+    const rolLegacyRaw = obtenerCabecera(req, 'x-usuario-rol')?.toUpperCase();
+
+    if (token) {
+        if (esModoJwtEstricto() || tieneEstructuraJwtCompacto(token) || !rolLegacyRaw) {
+            const usuarioJwt = jwtServiceSingleton.verificarToken(token);
+            req.usuario = usuarioJwt;
+            return { usuario: usuarioJwt };
+        }
+    } else if (esModoJwtEstricto()) {
+        throw new ErrorAutenticacionJwt(
+            'No autenticado: se requiere token Bearer de sesión',
+            'TOKEN_AUSENTE'
+        );
+    }
+
+    if (!rolLegacyRaw) {
+        return { usuario: undefined };
+    }
+
+    const usuarioIdRaw = Number(obtenerCabecera(req, 'x-usuario-id'));
+    const prestadorIdRaw = Number(obtenerCabecera(req, 'x-prestador-id'));
+
+    const usuarioLegacy: IUsuarioAutenticadoJwt = {
+        id: Number.isInteger(usuarioIdRaw) && usuarioIdRaw > 0 ? usuarioIdRaw : 0,
+        email: '',
+        rol: rolLegacyRaw as RolUsuario,
+        ...(Number.isInteger(prestadorIdRaw) && prestadorIdRaw > 0
+            ? { prestadorId: prestadorIdRaw }
+            : {}),
+    };
+
+    req.usuario = usuarioLegacy;
+    return { usuario: usuarioLegacy };
+}
+
 export function verificarPermisoCrearOEliminarPrestador(
     req: Request,
     res: Response,
     next: NextFunction
 ): void {
-    const rol = obtenerCabecera(req, 'x-usuario-rol')?.toUpperCase();
-    if (!rol) {
+    let usuario: IUsuarioAutenticadoJwt | undefined;
+    try {
+        ({ usuario } = resolverIdentidadTransicional(req));
+    } catch (error: unknown) {
+        const mensaje =
+            error instanceof ErrorAutenticacionJwt
+                ? error.message
+                : 'Token de autenticación inválido';
+        responderNoAutenticado(res, mensaje);
+        return;
+    }
+
+    if (!usuario) {
         next();
         return;
     }
 
-    if (rol === 'ADMIN') {
+    if (usuario.rol === 'ADMIN') {
         next();
         return;
     }
@@ -41,27 +218,33 @@ export function verificarPermisoEditarPrestador(
     res: Response,
     next: NextFunction
 ): void {
-    const rol = obtenerCabecera(req, 'x-usuario-rol')?.toUpperCase();
-    if (!rol) {
+    let usuario: IUsuarioAutenticadoJwt | undefined;
+    try {
+        ({ usuario } = resolverIdentidadTransicional(req));
+    } catch (error: unknown) {
+        const mensaje =
+            error instanceof ErrorAutenticacionJwt
+                ? error.message
+                : 'Token de autenticación inválido';
+        responderNoAutenticado(res, mensaje);
+        return;
+    }
+
+    if (!usuario) {
         next();
         return;
     }
 
-    if (rol === 'ADMIN') {
+    if (usuario.rol === 'ADMIN') {
         next();
         return;
     }
 
-    if (rol === 'PRESTADOR') {
-        const prestadorIdSesion = Number(
-            obtenerCabecera(req, 'x-prestador-id')
-        );
-        const usuarioIdSesionRaw = Number(
-            obtenerCabecera(req, 'x-usuario-id')
-        );
+    if (usuario.rol === 'PRESTADOR') {
+        const prestadorIdSesion = Number(usuario.prestadorId);
         const usuarioIdSesion =
-            Number.isInteger(usuarioIdSesionRaw) && usuarioIdSesionRaw > 0
-                ? usuarioIdSesionRaw
+            Number.isInteger(usuario.id) && usuario.id > 0
+                ? usuario.id
                 : undefined;
         const prestadorIdObjetivo = Number(req.params.id || req.body?.id);
 
@@ -86,15 +269,26 @@ export function verificarPermisoEditarPrestador(
                 return;
             }
 
-            if (
-                usuarioRepositorySingleton.requiereCambioPassword(
-                    usuarioIdSesion,
-                    prestadorIdSesion
-                )
-            ) {
+            const existeEnRepositorio =
+                usuarioIdSesion !== undefined &&
+                usuarioRepositorySingleton.existsById(usuarioIdSesion);
+            const debeCambiarClave = existeEnRepositorio
+                ? usuarioRepositorySingleton.requiereCambioPassword(
+                      usuarioIdSesion,
+                      prestadorIdSesion
+                  )
+                : Boolean(
+                      usuario.debeCambiarPassword ||
+                          usuarioRepositorySingleton.requiereCambioPassword(
+                              usuarioIdSesion,
+                              prestadorIdSesion
+                          )
+                  );
+
+            if (debeCambiarClave) {
                 const respuestaCambioObligatorio: RespuestaApi<null> = {
                     codigo: 403,
-                    msj: 'Debés cambiar tu contraseña temporal y configurar tu pregunta secreta antes de editar tu ficha profesional',
+                    msj: 'Debés cambiar tu contraseña temporal antes de editar tu ficha profesional',
                     datos: null,
                 };
                 res.status(403).json(respuestaCambioObligatorio);
@@ -134,8 +328,19 @@ export function verificarPermisoAdminUsuarios(
     res: Response,
     next: NextFunction
 ): void {
-    const rol = obtenerCabecera(req, 'x-usuario-rol')?.toUpperCase();
-    if (!rol || rol === 'ADMIN') {
+    let usuario: IUsuarioAutenticadoJwt | undefined;
+    try {
+        ({ usuario } = resolverIdentidadTransicional(req));
+    } catch (error: unknown) {
+        const mensaje =
+            error instanceof ErrorAutenticacionJwt
+                ? error.message
+                : 'Token de autenticación inválido';
+        responderNoAutenticado(res, mensaje);
+        return;
+    }
+
+    if (!usuario || usuario.rol === 'ADMIN') {
         next();
         return;
     }
