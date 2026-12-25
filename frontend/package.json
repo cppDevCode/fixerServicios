@@ -9,9 +9,9 @@
     "preview": "vite preview",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "../backend/node_modules/.bin/vitest run",
-    "test:unit": "../backend/node_modules/.bin/vitest run unit.test",
-    "test:integration": "../backend/node_modules/.bin/vitest run integration.test",
+    "test": "node ../backend/node_modules/vitest/vitest.mjs run",
+    "test:unit": "node ../backend/node_modules/vitest/vitest.mjs run unit.test",
+    "test:integration": "node ../backend/node_modules/vitest/vitest.mjs run integration.test",
     "test:e2e": "playwright test"
   },
   "dependencies": {
