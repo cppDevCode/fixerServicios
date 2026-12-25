@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { IActualizarUsuarioPayload } from '../interfaces/usuario.interface';
 import { UsuarioRepository } from '../repository/usuario.repository';
 import {
     compararPassword,
@@ -70,6 +71,65 @@ describe('UsuarioService - Validaciones Unitarias', () => {
         expect(
             await compararPassword(datosBase.passwordHash, guardado.passwordHash)
         ).toBe(true);
+    });
+
+    describe('actualizarUsuario - lista blanca de campos de perfil', () => {
+        it('ignora campos sensibles no permitidos y actualiza solo los campos de perfil', async () => {
+            const repo = new UsuarioRepository();
+            const service = new UsuarioService(repo);
+            const antes = await repo.findById(2);
+            expect(antes).toBeDefined();
+            if (!antes) {
+                expect.unreachable('El usuario debería existir en el repositorio');
+            }
+
+            const payloadConExtras = {
+                nombre: 'Carlos Actualizado',
+                passwordHash: 'clave-inyectada',
+                rol: 'ADMIN',
+                prestadorId: 99,
+                debeCambiarPassword: true,
+                bloqueadoHasta: '2099-01-01T00:00:00.000Z',
+            } as unknown as IActualizarUsuarioPayload;
+
+            await service.actualizarUsuario(2, payloadConExtras);
+
+            const despues = await repo.findById(2);
+            expect(despues).toBeDefined();
+            if (!despues) {
+                expect.unreachable('El usuario debería seguir existiendo en el repositorio');
+            }
+
+            expect(despues.nombre).toBe('Carlos Actualizado');
+            expect(despues.passwordHash).toBe(antes.passwordHash);
+            expect(despues.rol).toBe(antes.rol);
+            expect(despues.prestadorId).toBe(antes.prestadorId);
+            expect(despues.debeCambiarPassword).toBe(antes.debeCambiarPassword);
+            expect(despues.bloqueadoHasta).toBe(antes.bloqueadoHasta);
+        });
+
+        it('al actualizar solo el nombre conserva el apellido y el email', async () => {
+            const repo = new UsuarioRepository();
+            const service = new UsuarioService(repo);
+            const antes = await repo.findById(3);
+            expect(antes).toBeDefined();
+            if (!antes) {
+                expect.unreachable('El usuario debería existir en el repositorio');
+            }
+
+            const actualizado = await service.actualizarUsuario(3, {
+                nombre: 'Berta María',
+            });
+
+            expect(actualizado.nombre).toBe('Berta María');
+            expect(actualizado.apellido).toBe(antes.apellido);
+            expect(actualizado.email).toBe(antes.email);
+
+            const guardado = await repo.findById(3);
+            expect(guardado?.nombre).toBe('Berta María');
+            expect(guardado?.apellido).toBe(antes.apellido);
+            expect(guardado?.email).toBe(antes.email);
+        });
     });
 
     describe('cambiarPasswordAutenticado y política de bloqueo por 30 minutos', () => {

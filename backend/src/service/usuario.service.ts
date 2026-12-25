@@ -198,22 +198,27 @@ export class UsuarioService {
         const actual = await this.repo.findById(id);
         if (!actual) throw new Error('Usuario no encontrado');
 
-        if (data.email) {
-            const existing = await this.repo.findByEmail(data.email);
+        const {
+            nombre,
+            apellido,
+            email,
+            telefono,
+            fechaNacimiento,
+            ubicacionId,
+            codigoPostal,
+            radio,
+            provincia,
+            localidad,
+        } = data;
+
+        if (email) {
+            const existing = await this.repo.findByEmail(email);
             if (existing && existing.id !== id) {
                 throw new Error('El email ya está en uso por otro usuario');
             }
         }
 
-        const {
-            codigoPostal,
-            radio,
-            provincia,
-            localidad,
-            ...camposUsuario
-        } = data;
-
-        let ubicacionIdActualizada = camposUsuario.ubicacionId ?? actual.ubicacionId;
+        let ubicacionIdActualizada = ubicacionId ?? actual.ubicacionId;
         const tieneCambioGeo =
             codigoPostal !== undefined ||
             radio !== undefined ||
@@ -249,10 +254,23 @@ export class UsuarioService {
             }
         }
 
-        const updated = await this.repo.update(id, {
-            ...camposUsuario,
-            ...(tieneCambioGeo ? { ubicacionId: ubicacionIdActualizada } : {}),
-        });
+        const datosActualizacion: Partial<Omit<IUsuario, 'id' | 'createdAt'>> = {};
+        if (nombre !== undefined) datosActualizacion.nombre = nombre;
+        if (apellido !== undefined) datosActualizacion.apellido = apellido;
+        if (email !== undefined) datosActualizacion.email = email;
+        if (telefono !== undefined) datosActualizacion.telefono = telefono;
+        if (fechaNacimiento !== undefined) {
+            datosActualizacion.fechaNacimiento = fechaNacimiento;
+        }
+        if (tieneCambioGeo) {
+            if (ubicacionIdActualizada !== undefined) {
+                datosActualizacion.ubicacionId = ubicacionIdActualizada;
+            }
+        } else if (ubicacionId !== undefined) {
+            datosActualizacion.ubicacionId = ubicacionId;
+        }
+
+        const updated = await this.repo.update(id, datosActualizacion);
         if (!updated) throw new Error('Usuario no encontrado');
 
         return this.proyectarPublico(updated);

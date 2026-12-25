@@ -42,8 +42,13 @@ export interface IUsuarioPublico
     radio?: number;
 }
 
-export interface IActualizarUsuarioPayload
-    extends Partial<Omit<IUsuario, 'id' | 'createdAt'>> {
+export interface IActualizarUsuarioPayload {
+    nombre?: string;
+    apellido?: string;
+    email?: string;
+    telefono?: ITelefono;
+    fechaNacimiento?: string;
+    ubicacionId?: number;
     codigoPostal?: string;
     radio?: number;
     provincia?: string;
