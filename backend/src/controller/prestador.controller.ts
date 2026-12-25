@@ -14,6 +14,7 @@ import {
     ErrorValidacionPrestador,
     PrestadorService,
 } from '../service/prestador.service';
+import { hashearPassword } from '../service/password.service';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -238,12 +239,13 @@ export class PrestadorController {
 
             const nuevo: IPrestador = this.service.crear(datosPrestador);
             const passwordTemporal = generarPasswordSeguraAleatoria(12);
+            const passwordTemporalHash = await hashearPassword(passwordTemporal);
 
             await this.usuarioRepo.create({
                 nombre: nuevo.nombre,
                 apellido: nuevo.apellido,
                 email: emailLimpio,
-                passwordHash: passwordTemporal,
+                passwordHash: passwordTemporalHash,
                 rol: 'PRESTADOR',
                 prestadorId: nuevo.id,
                 ubicacionId: nuevo.ubicacionId,

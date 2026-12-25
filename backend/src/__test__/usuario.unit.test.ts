@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { UsuarioRepository } from '../repository/usuario.repository';
 import {
+    compararPassword,
+    hashearPassword,
+} from '../service/password.service';
+import {
     DURACION_BLOQUEO_MS,
     ErrorCredencialesInvalidas,
     ErrorCuentaBloqueada,
@@ -49,6 +53,23 @@ describe('UsuarioService - Validaciones Unitarias', () => {
         const nuevoUsuario = await service.crearUsuario(datosBase);
         expect(nuevoUsuario.email).toBe(datosBase.email);
         expect(nuevoUsuario.rol).toBe('USUARIO');
+    });
+
+    it('Debe guardar la contraseña hasheada en el repositorio al crear un usuario', async () => {
+        const repo = new UsuarioRepository();
+        const service = new UsuarioService(repo);
+
+        const nuevoUsuario = await service.crearUsuario(datosBase);
+        const guardado = await repo.findById(nuevoUsuario.id);
+
+        expect(guardado).toBeDefined();
+        if (!guardado) {
+            expect.unreachable('El usuario debería existir en el repositorio');
+        }
+        expect(guardado.passwordHash).not.toBe(datosBase.passwordHash);
+        expect(
+            await compararPassword(datosBase.passwordHash, guardado.passwordHash)
+        ).toBe(true);
     });
 
     describe('cambiarPasswordAutenticado y política de bloqueo por 30 minutos', () => {
@@ -201,11 +222,12 @@ describe('UsuarioService - Validaciones Unitarias', () => {
         it('exige pregunta y respuesta secreta cuando el usuario tiene debeCambiarPassword activo (alta desde admin) y las persiste', async () => {
             const repo = new UsuarioRepository();
             const service = new UsuarioService(repo);
+            const passwordTemporalHash = await hashearPassword('TempPass!2026');
             const nuevo = await repo.create({
                 nombre: 'Nicolás',
                 apellido: 'Onboarding',
                 email: 'nicolas.onboarding@example.com',
-                passwordHash: 'TempPass!2026',
+                passwordHash: passwordTemporalHash,
                 rol: 'PRESTADOR',
                 prestadorId: 1,
                 debeCambiarPassword: true,

@@ -13,6 +13,7 @@ import {
 } from '../repository/usuario.repository';
 import { PrestadorService } from './prestador.service';
 import { jwtServiceSingleton } from './jwt.service';
+import { compararPassword, hashearPassword } from './password.service';
 
 export const MAX_INTENTOS_FALLIDOS_PASSWORD = 3;
 export const DURACION_BLOQUEO_MS = 30 * 60 * 1000; // 30 minutos
@@ -274,7 +275,11 @@ export class UsuarioService {
             }
         }
 
-        const creado = await this.repo.create(data);
+        const passwordHash = await hashearPassword(data.passwordHash);
+        const creado = await this.repo.create({
+            ...data,
+            passwordHash,
+        });
         return this.proyectarPublico(creado);
     }
 
@@ -297,7 +302,11 @@ export class UsuarioService {
             });
         }
 
-        if (user.passwordHash !== passwordPlana) {
+        const passwordValida = await compararPassword(
+            passwordPlana,
+            user.passwordHash
+        );
+        if (!passwordValida) {
             throw new Error('Credenciales inválidas');
         }
 
@@ -416,7 +425,11 @@ export class UsuarioService {
             }
         }
 
-        if (user.passwordHash !== passwordActual) {
+        const passwordActualValida = await compararPassword(
+            passwordActual,
+            user.passwordHash
+        );
+        if (!passwordActualValida) {
             const nuevosIntentos = intentosPrevios + 1;
 
             if (nuevosIntentos >= MAX_INTENTOS_FALLIDOS_PASSWORD) {
@@ -455,8 +468,9 @@ export class UsuarioService {
             );
         }
 
+        const nuevoPasswordHash = await hashearPassword(nuevaPassword);
         await this.repo.update(id, {
-            passwordHash: nuevaPassword,
+            passwordHash: nuevoPasswordHash,
             intentosFallidosPassword: 0,
             bloqueadoHasta: undefined,
             debeCambiarPassword: false,
@@ -471,6 +485,25 @@ export class UsuarioService {
                 ? 'Contraseña y pregunta secreta actualizadas exitosamente'
                 : 'Contraseña actualizada exitosamente',
         };
+    }
+
+    async establecerPassword(id: number, nuevaPlana: string): Promise<void> {
+        if (!nuevaPlana || nuevaPlana.length < 6) {
+            throw new ErrorValidacionUsuario(
+                'La contraseña debe tener al menos 6 caracteres'
+            );
+        }
+
+        const actual = await this.repo.findById(id);
+        if (!actual) {
+            throw new Error('Usuario no encontrado');
+        }
+
+        const passwordHash = await hashearPassword(nuevaPlana);
+        const actualizado = await this.repo.update(id, { passwordHash });
+        if (!actualizado) {
+            throw new Error('Usuario no encontrado');
+        }
     }
 
     async obtenerPreguntaSecreta(email: string) {

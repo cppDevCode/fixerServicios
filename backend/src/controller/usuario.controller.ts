@@ -368,9 +368,7 @@ export class UsuarioController {
             }
 
             const user = await this.service.obtenerPreguntaSecreta(email);
-            await this.service.actualizarUsuario(user.id, {
-                passwordHash: nuevaPassword,
-            });
+            await this.service.establecerPassword(user.id, nuevaPassword);
 
             res.status(200).json({
                 code: 200,
