@@ -1,8 +1,9 @@
 
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import './Auth.css';
 import { Eye, EyeOff } from 'lucide-react';
+import { CasillaRecaptcha } from '../components/auth/CasillaRecaptcha';
+import './Auth.css';
 
 export const RegistroPage = () => {
   const navigate = useNavigate();
@@ -22,6 +23,8 @@ export const RegistroPage = () => {
   const [error, setError] = useState<string | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [success, setSuccess] = useState<string | null>(null);
+  const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
+  const [reinicioRecaptcha, setReinicioRecaptcha] = useState(0);
 
   const API_URL = '/api/v1';
 
@@ -34,8 +37,14 @@ export const RegistroPage = () => {
     setFormData({ ...formData, [target.name]: value });
   };
 
-    const handleRegistro = async (e: React.FormEvent) => {
+  const handleRegistro = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!recaptchaToken) {
+      setError('Completá la verificación reCAPTCHA');
+      return;
+    }
+
     setLoading(true);
     setError(null);
     setSuccess(null);
@@ -44,7 +53,7 @@ export const RegistroPage = () => {
       const response = await fetch(`${API_URL}/usuarios`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({ ...formData, recaptchaToken }),
       });
 
       const result = await response.json();
@@ -59,9 +68,13 @@ export const RegistroPage = () => {
         setTimeout(() => navigate('/login'), 2000);
       } else {
         setError(result.msg || 'Error al registrar');
+        setRecaptchaToken(null);
+        setReinicioRecaptcha((prev) => prev + 1);
       }
     } catch {
       setError('No se pudo conectar con el servidor.');
+      setRecaptchaToken(null);
+      setReinicioRecaptcha((prev) => prev + 1);
     } finally {
       setLoading(false);
     }
@@ -238,22 +251,31 @@ export const RegistroPage = () => {
               </div>
             </div>
 
-            <div className="registro-acciones-pie">
-              <button
-                type="submit"
-                disabled={loading}
-                className="btn-primary"
-              >
-                {loading
-                  ? 'Registrando...'
-                  : formData.esPrestador
-                    ? 'Crear Cuenta de Prestador'
-                    : 'Crear Cuenta de Cliente'}
-              </button>
+            <div className="registro-pie-recaptcha">
+              <div className="auth-recaptcha registro-recaptcha">
+                <CasillaRecaptcha
+                  key={reinicioRecaptcha}
+                  onCambio={setRecaptchaToken}
+                />
+              </div>
 
-              <Link to="/login" className="auth-link-gray">
-                ¿Ya tenés una cuenta? <span>Iniciar sesión</span>
-              </Link>
+              <div className="registro-acciones-columna">
+                <button
+                  type="submit"
+                  disabled={loading || !recaptchaToken}
+                  className="btn-primary"
+                >
+                  {loading
+                    ? 'Registrando...'
+                    : formData.esPrestador
+                      ? 'Crear Cuenta de Prestador'
+                      : 'Crear Cuenta de Cliente'}
+                </button>
+
+                <Link to="/login" className="auth-link-gray">
+                  ¿Ya tenés una cuenta? <span>Iniciar sesión</span>
+                </Link>
+              </div>
             </div>
           </form>
         </div>
