@@ -1,13 +1,18 @@
-import { IPrestadorEntidad } from '../interfaces/prestador.interface';
+import { Prestador, Prisma, PrismaClient } from '@prisma/client';
+import { prisma as prismaDefault } from '../config/database';
+import { IFiltrosPrestador } from '../interfaces/filtro.prestador.interface';
+import {
+    IPrestador,
+    IPrestadorEntidad,
+} from '../interfaces/prestador.interface';
 
-/**
- * Datos iniciales normalizados (3FN):
- * - categoriaId referencia a CATEGORIA.id (1=Plomería, 2=Electricidad, 3=Gasista,
- *   4=Pintura, 5=Carpintería, 6=Albañilería, 7=Jardinería, 8=Cerrajería, 9=Refrigeración).
- * - ubicacionId referencia a UBICACION.id (1=Córdoba Capital, 2=La Plata, 3=Rosario,
- *   4=CABA, 5=Mendoza, 6=9 de Julio).
- * - ratingPromedio NO se persiste aquí: se deriva dinámicamente desde RESENA.
- */
+const normalizarSql = (texto: string): string =>
+    texto
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+
 const MOCK_PRESTADORES: IPrestadorEntidad[] = [
     { id: 1, nombre: 'Carlos', apellido: 'Gómez', fotoUrl: 'https://randomuser.me/api/portraits/men/32.jpg', matricula: 'MAT-1001', aniosExperiencia: 10, acercaDe: 'Especialista en cañerías y filtraciones urgentes', ofreceGarantia: true, categoriaId: 1, ubicacionId: 1, telefono: { codPais: '+54', codArea: '11', nroTelefono: '40001001' } },
     { id: 2, nombre: 'Lucía', apellido: 'Fernández', fotoUrl: 'https://randomuser.me/api/portraits/women/44.jpg', matricula: 'MAT-1002', aniosExperiencia: 6, acercaDe: 'Instalaciones eléctricas domiciliarias e industriales', ofreceGarantia: true, categoriaId: 2, ubicacionId: 2, telefono: { codPais: '+54', codArea: '11', nroTelefono: '40001002' } },
@@ -53,7 +58,8 @@ export class PrestadorRepository {
 
     create(datos: Omit<IPrestadorEntidad, 'id'>): IPrestadorEntidad {
         const nuevoId =
-            this.prestadores.reduce((max, p) => Math.max(max, p.id || 0), 0) + 1;
+            this.prestadores.reduce((max, p) => Math.max(max, p.id || 0), 0) +
+            1;
         const fotoNormalizada =
             typeof datos.fotoUrl === 'string' && datos.fotoUrl.trim() !== ''
                 ? datos.fotoUrl.trim()
@@ -85,7 +91,10 @@ export class PrestadorRepository {
         if (index === -1) return null;
 
         const actual = this.prestadores[index];
-        const tieneCampoFoto = Object.prototype.hasOwnProperty.call(datos, 'fotoUrl');
+        const tieneCampoFoto = Object.prototype.hasOwnProperty.call(
+            datos,
+            'fotoUrl'
+        );
         const fotoActualizada = tieneCampoFoto
             ? typeof datos.fotoUrl === 'string' && datos.fotoUrl.trim() !== ''
                 ? datos.fotoUrl.trim()
@@ -104,10 +113,15 @@ export class PrestadorRepository {
             acercaDe: datos.acercaDe ?? actual.acercaDe,
             ofreceGarantia: datos.ofreceGarantia ?? actual.ofreceGarantia,
             categoriaId: datos.categoriaId ?? actual.categoriaId,
-            ubicacionId: Object.prototype.hasOwnProperty.call(datos, 'ubicacionId')
+            ubicacionId: Object.prototype.hasOwnProperty.call(
+                datos,
+                'ubicacionId'
+            )
                 ? datos.ubicacionId
                 : actual.ubicacionId,
-            telefono: datos.telefono ? { ...datos.telefono } : { ...actual.telefono },
+            telefono: datos.telefono
+                ? { ...datos.telefono }
+                : { ...actual.telefono },
         };
 
         this.prestadores[index] = actualizado;
@@ -123,4 +137,414 @@ export class PrestadorRepository {
     }
 }
 
+interface IFilaPrestadorEnriquecida {
+    id: number;
+    nombre: string;
+    apellido: string;
+    foto_url: string | null;
+    matricula: string | null;
+    anios_experiencia: number;
+    acerca_de: string;
+    ofrece_garantia: boolean;
+    categoria_id: number;
+    ubicacion_id: number | null;
+    telefono_cod_pais: string;
+    telefono_cod_area: string;
+    telefono_nro: string;
+    categoria_nombre: string | null;
+    provincia: string | null;
+    localidad: string | null;
+    codigo_postal: string | null;
+    radio: number | null;
+    rating_promedio: number | string | null;
+}
+
+function mapearEntidadPrisma(registro: Prestador): IPrestadorEntidad {
+    return {
+        id: registro.id,
+        nombre: registro.nombre,
+        apellido: registro.apellido,
+        ...(registro.fotoUrl ? { fotoUrl: registro.fotoUrl } : {}),
+        ...(registro.matricula ? { matricula: registro.matricula } : {}),
+        aniosExperiencia: registro.aniosExperiencia,
+        acercaDe: registro.acercaDe,
+        ofreceGarantia: registro.ofreceGarantia,
+        categoriaId: registro.categoriaId,
+        ...(registro.ubicacionId !== null
+            ? { ubicacionId: registro.ubicacionId }
+            : {}),
+        telefono: {
+            codPais: registro.telefonoCodPais,
+            codArea: registro.telefonoCodArea,
+            nroTelefono: registro.telefonoNro,
+        },
+    };
+}
+
+function mapearFilaEnriquecida(fila: IFilaPrestadorEnriquecida): IPrestador {
+    const ratingNum =
+        fila.rating_promedio !== null && fila.rating_promedio !== undefined
+            ? Number(fila.rating_promedio)
+            : undefined;
+
+    return {
+        id: fila.id,
+        nombre: fila.nombre,
+        apellido: fila.apellido,
+        ...(fila.foto_url ? { fotoUrl: fila.foto_url } : {}),
+        ...(fila.matricula ? { matricula: fila.matricula } : {}),
+        aniosExperiencia: Number(fila.anios_experiencia),
+        acercaDe: fila.acerca_de,
+        ofreceGarantia: Boolean(fila.ofrece_garantia),
+        categoriaId: fila.categoria_id,
+        ...(fila.ubicacion_id !== null
+            ? { ubicacionId: fila.ubicacion_id }
+            : {}),
+        telefono: {
+            codPais: fila.telefono_cod_pais,
+            codArea: fila.telefono_cod_area,
+            nroTelefono: fila.telefono_nro,
+        },
+        ...(fila.categoria_nombre
+            ? { categoriaNombre: fila.categoria_nombre }
+            : {}),
+        ...(fila.provincia ? { provincia: fila.provincia } : {}),
+        ...(fila.localidad ? { localidad: fila.localidad } : {}),
+        ...(fila.codigo_postal ? { codigoPostal: fila.codigo_postal } : {}),
+        ...(fila.radio !== null ? { radio: Number(fila.radio) } : {}),
+        ...(ratingNum !== undefined && Number.isFinite(ratingNum)
+            ? { ratingPromedio: ratingNum }
+            : {}),
+    };
+}
+
+/**
+ * Repositorio de Prestadores respaldado por PostgreSQL mediante Prisma ORM.
+ * Ejecuta JOINs con Categorías, Ubicaciones y agregación AVG(calificacion) de Reseñas,
+ * además de filtros insensibles a tildes, matrícula, garantía, rating mínimo y paginado SQL.
+ */
+export class PrismaPrestadorRepository {
+    constructor(private readonly db: PrismaClient = prismaDefault) {}
+
+    async listarPaginado(
+        filtros: IFiltrosPrestador,
+        categoriaIdResuelta?: number
+    ): Promise<{ datos: IPrestador[]; total: number }> {
+        const page = Math.max(1, filtros.page || 1);
+        const limit = Math.max(1, filtros.limit || 10);
+        const offset = (page - 1) * limit;
+        const order = filtros.order === 'desc' ? 'DESC' : 'ASC';
+        const sortBy = filtros.sortBy || 'nombre';
+
+        const condiciones: Prisma.Sql[] = [Prisma.sql`1 = 1`];
+
+        if (filtros.rubro && filtros.rubro.trim() !== '') {
+            if (categoriaIdResuelta !== undefined) {
+                condiciones.push(
+                    Prisma.sql`p.categoria_id = ${categoriaIdResuelta}`
+                );
+            } else {
+                const rubroNorm = normalizarSql(filtros.rubro);
+                condiciones.push(
+                    Prisma.sql`(
+                        CAST(p.categoria_id AS TEXT) = ${rubroNorm}
+                        OR lower(c.slug) = ${rubroNorm}
+                        OR translate(lower(c.nombre), 'áéíóúäëïöü', 'aeiouaeiou') = ${rubroNorm}
+                    )`
+                );
+            }
+        }
+
+        if (filtros.provincia && filtros.provincia.trim() !== '') {
+            const provNorm = normalizarSql(filtros.provincia);
+            condiciones.push(
+                Prisma.sql`translate(lower(COALESCE(u.provincia, '')), 'áéíóúäëïöü', 'aeiouaeiou') = ${provNorm}`
+            );
+        }
+
+        if (filtros.localidad && filtros.localidad.trim() !== '') {
+            const locNorm = normalizarSql(filtros.localidad);
+            condiciones.push(
+                Prisma.sql`translate(lower(COALESCE(u.localidad, '')), 'áéíóúäëïöü', 'aeiouaeiou') = ${locNorm}`
+            );
+        }
+
+        if (filtros.matriculado === true) {
+            condiciones.push(
+                Prisma.sql`(p.matricula IS NOT NULL AND btrim(p.matricula) <> '')`
+            );
+        } else if (filtros.matriculado === false) {
+            condiciones.push(
+                Prisma.sql`(p.matricula IS NULL OR btrim(p.matricula) = '')`
+            );
+        }
+
+        if (filtros.garantia !== undefined) {
+            condiciones.push(
+                Prisma.sql`p.ofrece_garantia = ${Boolean(filtros.garantia)}`
+            );
+        }
+
+        if (filtros.search && filtros.search.trim() !== '') {
+            const patron = `%${normalizarSql(filtros.search)}%`;
+            condiciones.push(
+                Prisma.sql`(
+                    translate(lower(p.nombre), 'áéíóúäëïöü', 'aeiouaeiou') LIKE ${patron}
+                    OR translate(lower(p.apellido), 'áéíóúäëïöü', 'aeiouaeiou') LIKE ${patron}
+                    OR translate(lower(p.nombre || ' ' || p.apellido), 'áéíóúäëïöü', 'aeiouaeiou') LIKE ${patron}
+                    OR translate(lower(p.acerca_de), 'áéíóúäëïöü', 'aeiouaeiou') LIKE ${patron}
+                    OR translate(lower(COALESCE(p.matricula, '')), 'áéíóúäëïöü', 'aeiouaeiou') LIKE ${patron}
+                    OR translate(lower(c.nombre), 'áéíóúäëïöü', 'aeiouaeiou') LIKE ${patron}
+                    OR translate(lower(COALESCE(u.localidad, '')), 'áéíóúäëïöü', 'aeiouaeiou') LIKE ${patron}
+                )`
+            );
+        }
+
+        const whereSql = Prisma.join(condiciones, ' AND ');
+
+        const havingSql =
+            filtros.ratingMin !== undefined &&
+            Number.isFinite(filtros.ratingMin) &&
+            filtros.ratingMin > 0
+                ? Prisma.sql`HAVING COALESCE(ROUND(AVG(r.calificacion)::numeric, 1), 0) >= ${filtros.ratingMin}`
+                : Prisma.empty;
+
+        let orderBySql: Prisma.Sql;
+        const dirRaw = Prisma.raw(order);
+        if (sortBy === 'aniosExperiencia') {
+            orderBySql = Prisma.sql`ORDER BY p.anios_experiencia ${dirRaw}, p.id ASC`;
+        } else if (sortBy === 'ratingPromedio') {
+            orderBySql =
+                order === 'DESC'
+                    ? Prisma.sql`ORDER BY rating_promedio DESC NULLS LAST, p.id ASC`
+                    : Prisma.sql`ORDER BY rating_promedio ASC NULLS LAST, p.id ASC`;
+        } else if (sortBy === 'apellido') {
+            orderBySql = Prisma.sql`ORDER BY translate(lower(p.apellido), 'áéíóúäëïöü', 'aeiouaeiou') ${dirRaw}, p.id ASC`;
+        } else if (sortBy === 'id') {
+            orderBySql = Prisma.sql`ORDER BY p.id ${dirRaw}`;
+        } else {
+            orderBySql = Prisma.sql`ORDER BY translate(lower(p.nombre), 'áéíóúäëïöü', 'aeiouaeiou') ${dirRaw}, p.id ASC`;
+        }
+
+        const subconsultaBase = Prisma.sql`
+            SELECT
+                p.id,
+                p.nombre,
+                p.apellido,
+                p.foto_url,
+                p.matricula,
+                p.anios_experiencia,
+                p.acerca_de,
+                p.ofrece_garantia,
+                p.categoria_id,
+                p.ubicacion_id,
+                p.telefono_cod_pais,
+                p.telefono_cod_area,
+                p.telefono_nro,
+                c.nombre AS categoria_nombre,
+                u.provincia,
+                u.localidad,
+                u.codigo_postal,
+                u.radio,
+                ROUND(AVG(r.calificacion)::numeric, 1)::float8 AS rating_promedio
+            FROM "prestadores" p
+            INNER JOIN "categorias" c ON c.id = p.categoria_id
+            LEFT JOIN "ubicaciones" u ON u.id = p.ubicacion_id
+            LEFT JOIN "resenas" r ON r.prestador_id = p.id
+            WHERE ${whereSql}
+            GROUP BY p.id, c.id, u.id
+            ${havingSql}
+        `;
+
+        const [conteoFilas, filas] = await Promise.all([
+            this.db.$queryRaw<{ total: number }[]>(Prisma.sql`
+                SELECT COUNT(*)::int AS total
+                FROM (${subconsultaBase}) AS resultados_filtrados
+            `),
+            this.db.$queryRaw<IFilaPrestadorEnriquecida[]>(Prisma.sql`
+                ${subconsultaBase}
+                ${orderBySql}
+                LIMIT ${limit}
+                OFFSET ${offset}
+            `),
+        ]);
+
+        return {
+            datos: filas.map(mapearFilaEnriquecida),
+            total: conteoFilas[0]?.total ?? 0,
+        };
+    }
+
+    async findByIdEnriquecido(id: number): Promise<IPrestador | undefined> {
+        const filas = await this.db.$queryRaw<IFilaPrestadorEnriquecida[]>(
+            Prisma.sql`
+                SELECT
+                    p.id,
+                    p.nombre,
+                    p.apellido,
+                    p.foto_url,
+                    p.matricula,
+                    p.anios_experiencia,
+                    p.acerca_de,
+                    p.ofrece_garantia,
+                    p.categoria_id,
+                    p.ubicacion_id,
+                    p.telefono_cod_pais,
+                    p.telefono_cod_area,
+                    p.telefono_nro,
+                    c.nombre AS categoria_nombre,
+                    u.provincia,
+                    u.localidad,
+                    u.codigo_postal,
+                    u.radio,
+                    ROUND(AVG(r.calificacion)::numeric, 1)::float8 AS rating_promedio
+                FROM "prestadores" p
+                INNER JOIN "categorias" c ON c.id = p.categoria_id
+                LEFT JOIN "ubicaciones" u ON u.id = p.ubicacion_id
+                LEFT JOIN "resenas" r ON r.prestador_id = p.id
+                WHERE p.id = ${id}
+                GROUP BY p.id, c.id, u.id
+                LIMIT 1
+            `
+        );
+
+        return filas[0] ? mapearFilaEnriquecida(filas[0]) : undefined;
+    }
+
+    async findById(id: number): Promise<IPrestadorEntidad | undefined> {
+        const encontrado = await this.db.prestador.findUnique({
+            where: { id },
+        });
+        return encontrado ? mapearEntidadPrisma(encontrado) : undefined;
+    }
+
+    async existsByCategoriaId(categoriaId: number): Promise<boolean> {
+        const cantidad = await this.db.prestador.count({
+            where: { categoriaId },
+        });
+        return cantidad > 0;
+    }
+
+    async create(
+        datos: Omit<IPrestadorEntidad, 'id'>
+    ): Promise<IPrestadorEntidad> {
+        const fotoNormalizada =
+            typeof datos.fotoUrl === 'string' && datos.fotoUrl.trim() !== ''
+                ? datos.fotoUrl.trim()
+                : null;
+        const matriculaNormalizada =
+            typeof datos.matricula === 'string' && datos.matricula.trim() !== ''
+                ? datos.matricula.trim()
+                : null;
+
+        const creado = await this.db.prestador.create({
+            data: {
+                nombre: datos.nombre,
+                apellido: datos.apellido,
+                fotoUrl: fotoNormalizada,
+                matricula: matriculaNormalizada,
+                aniosExperiencia: datos.aniosExperiencia,
+                acercaDe: datos.acercaDe,
+                ofreceGarantia: datos.ofreceGarantia,
+                categoriaId: datos.categoriaId,
+                ubicacionId: datos.ubicacionId ?? null,
+                telefonoCodPais: datos.telefono.codPais,
+                telefonoCodArea: datos.telefono.codArea,
+                telefonoNro: datos.telefono.nroTelefono,
+            },
+        });
+
+        return mapearEntidadPrisma(creado);
+    }
+
+    async update(
+        id: number,
+        datos: Partial<Omit<IPrestadorEntidad, 'id'>>
+    ): Promise<IPrestadorEntidad | null> {
+        const actual = await this.db.prestador.findUnique({
+            where: { id },
+        });
+        if (!actual) return null;
+
+        const tieneCampoFoto = Object.prototype.hasOwnProperty.call(
+            datos,
+            'fotoUrl'
+        );
+        const tieneCampoMatricula = Object.prototype.hasOwnProperty.call(
+            datos,
+            'matricula'
+        );
+        const tieneCampoUbicacion = Object.prototype.hasOwnProperty.call(
+            datos,
+            'ubicacionId'
+        );
+
+        const actualizado = await this.db.prestador.update({
+            where: { id },
+            data: {
+                ...(datos.nombre !== undefined ? { nombre: datos.nombre } : {}),
+                ...(datos.apellido !== undefined
+                    ? { apellido: datos.apellido }
+                    : {}),
+                ...(tieneCampoFoto
+                    ? {
+                          fotoUrl:
+                              typeof datos.fotoUrl === 'string' &&
+                              datos.fotoUrl.trim() !== ''
+                                  ? datos.fotoUrl.trim()
+                                  : null,
+                      }
+                    : {}),
+                ...(tieneCampoMatricula
+                    ? {
+                          matricula:
+                              typeof datos.matricula === 'string' &&
+                              datos.matricula.trim() !== ''
+                                  ? datos.matricula.trim()
+                                  : null,
+                      }
+                    : {}),
+                ...(datos.aniosExperiencia !== undefined
+                    ? { aniosExperiencia: datos.aniosExperiencia }
+                    : {}),
+                ...(datos.acercaDe !== undefined
+                    ? { acercaDe: datos.acercaDe }
+                    : {}),
+                ...(datos.ofreceGarantia !== undefined
+                    ? { ofreceGarantia: datos.ofreceGarantia }
+                    : {}),
+                ...(datos.categoriaId !== undefined
+                    ? { categoriaId: datos.categoriaId }
+                    : {}),
+                ...(tieneCampoUbicacion
+                    ? { ubicacionId: datos.ubicacionId ?? null }
+                    : {}),
+                ...(datos.telefono
+                    ? {
+                          telefonoCodPais: datos.telefono.codPais,
+                          telefonoCodArea: datos.telefono.codArea,
+                          telefonoNro: datos.telefono.nroTelefono,
+                      }
+                    : {}),
+            },
+        });
+
+        return mapearEntidadPrisma(actualizado);
+    }
+
+    async delete(id: number): Promise<boolean> {
+        const actual = await this.db.prestador.findUnique({
+            where: { id },
+        });
+        if (!actual) return false;
+
+        await this.db.prestador.delete({
+            where: { id },
+        });
+        return true;
+    }
+}
+
 export const prestadorRepositorySingleton = new PrestadorRepository();
+export const prestadorPostgresRepositorySingleton =
+    new PrismaPrestadorRepository();

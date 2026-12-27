@@ -41,7 +41,9 @@ export const LOCALIDADES_POR_DEFECTO: string[] = [
     'Rosario',
 ];
 
-export function construirQueryPrestadores(filtros: IFiltrosPrestador = {}): string {
+export function construirQueryPrestadores(
+    filtros: IFiltrosPrestador = {}
+): string {
     const parametros = new URLSearchParams();
 
     if (filtros.page !== undefined) {
@@ -62,6 +64,19 @@ export function construirQueryPrestadores(filtros: IFiltrosPrestador = {}): stri
     if (filtros.search && filtros.search.trim() !== '') {
         parametros.set('search', filtros.search.trim());
     }
+    if (filtros.matriculado !== undefined) {
+        parametros.set('matriculado', String(Boolean(filtros.matriculado)));
+    }
+    if (filtros.garantia !== undefined) {
+        parametros.set('garantia', String(Boolean(filtros.garantia)));
+    }
+    if (
+        filtros.ratingMin !== undefined &&
+        Number.isFinite(filtros.ratingMin) &&
+        filtros.ratingMin > 0
+    ) {
+        parametros.set('ratingMin', String(filtros.ratingMin));
+    }
     if (filtros.sortBy) {
         parametros.set('sortBy', String(filtros.sortBy));
     }
@@ -72,18 +87,30 @@ export function construirQueryPrestadores(filtros: IFiltrosPrestador = {}): stri
     return parametros.toString();
 }
 
+async function fetchConAutenticacionOpcional(url: string): Promise<Response> {
+    const headersAuth = construirHeadersAutenticacion();
+    if (Object.keys(headersAuth).length > 0) {
+        return fetch(url, { headers: headersAuth });
+    }
+    return fetch(url);
+}
+
 export async function obtenerPrestadores(
     filtros: IFiltrosPrestador = {},
     baseUrl: string = API_BASE_URL
 ): Promise<RespuestaApi<IPrestador[]>> {
     const query = construirQueryPrestadores(filtros);
-    const url = query ? `${baseUrl}/prestadores?${query}` : `${baseUrl}/prestadores`;
+    const url = query
+        ? `${baseUrl}/prestadores?${query}`
+        : `${baseUrl}/prestadores`;
 
-    const respuesta = await fetch(url);
+    const respuesta = await fetchConAutenticacionOpcional(url);
     const resultado = (await respuesta.json()) as RespuestaApi<IPrestador[]>;
 
     if (!respuesta.ok) {
-        throw new Error(resultado.msj || 'No se pudieron cargar los prestadores');
+        throw new Error(
+            resultado.msj || 'No se pudieron cargar los prestadores'
+        );
     }
 
     return resultado;
@@ -93,11 +120,15 @@ export async function obtenerPrestadorPorId(
     id: number,
     baseUrl: string = API_BASE_URL
 ): Promise<RespuestaApi<IPrestador>> {
-    const respuesta = await fetch(`${baseUrl}/prestadores/${id}`);
+    const respuesta = await fetchConAutenticacionOpcional(
+        `${baseUrl}/prestadores/${id}`
+    );
     const resultado = (await respuesta.json()) as RespuestaApi<IPrestador>;
 
     if (!respuesta.ok) {
-        throw new Error(resultado.msj || `No se encontró el prestador con ID ${id}`);
+        throw new Error(
+            resultado.msj || `No se encontró el prestador con ID ${id}`
+        );
     }
 
     return resultado;
@@ -176,11 +207,15 @@ export async function obtenerCategorias(
         search && search.trim() !== ''
             ? `?search=${encodeURIComponent(search.trim())}`
             : '';
-    const respuesta = await fetch(`${baseUrl}/categorias${query}`);
+    const respuesta = await fetchConAutenticacionOpcional(
+        `${baseUrl}/categorias${query}`
+    );
     const resultado = (await respuesta.json()) as RespuestaApi<ICategoria[]>;
 
     if (!respuesta.ok) {
-        throw new Error(resultado.msj || 'No se pudieron cargar las categorías');
+        throw new Error(
+            resultado.msj || 'No se pudieron cargar las categorías'
+        );
     }
 
     return resultado;

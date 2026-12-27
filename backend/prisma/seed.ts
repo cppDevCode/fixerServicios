@@ -53,7 +53,16 @@ async function sincronizarSecuenciasSerial(): Promise<void> {
     }
 }
 
-export async function ejecutarSeed(): Promise<void> {
+export async function ejecutarSeed(opciones?: {
+    soloSiVacia?: boolean;
+}): Promise<boolean> {
+    if (opciones?.soloSiVacia) {
+        const existentes = await prisma.categoria.count();
+        if (existentes > 0) {
+            return false;
+        }
+    }
+
     for (const ubicacion of UBICACIONES_INICIALES) {
         await prisma.ubicacion.upsert({
             where: { id: ubicacion.id },
@@ -147,9 +156,25 @@ export async function ejecutarSeed(): Promise<void> {
     }
 
     await sincronizarSecuenciasSerial();
+    return true;
 }
 
 async function main(): Promise<void> {
+    const soloSiVacia = process.argv.includes('--if-empty');
+    if (soloSiVacia) {
+        const ejecutado = await ejecutarSeed({ soloSiVacia: true });
+        if (ejecutado) {
+            console.info(
+                '[Seed] Base de datos inicializada automáticamente con datos semilla 3FN.'
+            );
+        } else {
+            console.info(
+                '[Seed] La base de datos ya contiene registros; se conserva el estado persistido.'
+            );
+        }
+        return;
+    }
+
     console.info('[Seed] Poblando base de datos PostgreSQL con datos iniciales 3FN...');
     await ejecutarSeed();
     console.info('[Seed] Base de datos poblada y secuencias sincronizadas correctamente.');
