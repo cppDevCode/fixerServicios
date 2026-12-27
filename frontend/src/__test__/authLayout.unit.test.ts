@@ -23,6 +23,20 @@ describe('Diseño compacto sin scroll en Login y Registro', () => {
         expect(html).toContain('Soluciones para tu hogar');
     });
 
+    it('LoginPage muestra el botón Ingresar deshabilitado al cargar la pantalla', () => {
+        const html = renderToStaticMarkup(
+            createElement(
+                StaticRouter,
+                { location: '/login' },
+                createElement(LoginPage)
+            )
+        );
+
+        expect(html).toMatch(
+            /<button[^>]*\bdisabled(?:="")?[^>]*>Ingresar<\/button>/
+        );
+    });
+
     it('RegistroPage no muestra el logo de texto "Fixer", conserva "Creá tu cuenta en Fixer" y agrupa campos en filas de 2 columnas', () => {
         const html = renderToStaticMarkup(
             createElement(

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
+import { CasillaRecaptcha } from '../components/auth/CasillaRecaptcha';
 import { guardarSesionUsuario } from '../services/sesion.service';
 import { obtenerPrestadores } from '../services/prestador.service';
 import './Auth.css';
@@ -12,11 +13,19 @@ export const LoginPage = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [mostrarPassword, setMostrarPassword] = useState(false);
+  const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
+  const [reinicioRecaptcha, setReinicioRecaptcha] = useState(0);
 
   const API_URL = '/api/v1';
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (!recaptchaToken) {
+      setError('Completá la verificación reCAPTCHA');
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
@@ -24,7 +33,7 @@ export const LoginPage = () => {
       const response = await fetch(`${API_URL}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, recaptchaToken }),
       });
 
       const result = await response.json();
@@ -78,9 +87,13 @@ export const LoginPage = () => {
         }
       } else {
         setError(result.msg || 'Credenciales inválidas');
+        setRecaptchaToken(null);
+        setReinicioRecaptcha((prev) => prev + 1);
       }
     } catch {
       setError('No se pudo conectar con el servidor.');
+      setRecaptchaToken(null);
+      setReinicioRecaptcha((prev) => prev + 1);
     } finally {
       setLoading(false);
     }
@@ -144,7 +157,18 @@ export const LoginPage = () => {
             </div>
           </div>
 
-          <button type="submit" disabled={loading} className="btn-primary">
+          <div className="auth-recaptcha">
+            <CasillaRecaptcha
+              key={reinicioRecaptcha}
+              onCambio={setRecaptchaToken}
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading || !recaptchaToken}
+            className="btn-primary"
+          >
             {loading ? 'Ingresando...' : 'Ingresar'}
           </button>
         </form>
