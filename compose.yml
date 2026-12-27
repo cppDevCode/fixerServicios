@@ -47,7 +47,7 @@ services:
     volumes:
       - ./backend:/app
       - /app/node_modules
-    command: sh -c "pnpm exec prisma generate && pnpm exec prisma migrate deploy && pnpm run dev"
+    command: sh -c "pnpm exec prisma generate && pnpm exec prisma migrate deploy && pnpm run db:seed -- --if-empty && pnpm run dev"
 
   frontend:
     build:
