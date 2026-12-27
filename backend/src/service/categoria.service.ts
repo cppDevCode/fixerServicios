@@ -1,12 +1,16 @@
 import { ICategoria } from '../interfaces/categoria.interface';
 import {
     CategoriaRepository,
+    categoriaPostgresRepositorySingleton,
     categoriaRepositorySingleton,
     generarSlugCategoria,
+    PrismaCategoriaRepository,
 } from '../repository/categoria.repository';
 import {
     PrestadorRepository,
+    prestadorPostgresRepositorySingleton,
     prestadorRepositorySingleton,
+    PrismaPrestadorRepository,
 } from '../repository/prestador.repository';
 
 export class ErrorIntegridadCategoria extends Error {
@@ -22,7 +26,9 @@ export class ErrorIntegridadCategoria extends Error {
 export class CategoriaService {
     constructor(
         private readonly repository: CategoriaRepository = categoriaRepositorySingleton,
-        private readonly prestadorRepository: PrestadorRepository = prestadorRepositorySingleton
+        private readonly prestadorRepository: PrestadorRepository = prestadorRepositorySingleton,
+        private readonly postgresRepo: PrismaCategoriaRepository = categoriaPostgresRepositorySingleton,
+        private readonly prestadorPostgresRepo: PrismaPrestadorRepository = prestadorPostgresRepositorySingleton
     ) {}
 
     public listar(search?: string): ICategoria[] {
@@ -45,12 +51,28 @@ export class CategoriaService {
         return resultado;
     }
 
+    public async listarEnBd(search?: string): Promise<ICategoria[]> {
+        return this.postgresRepo.findAll(search);
+    }
+
     public obtenerPorId(id: number): ICategoria | undefined {
         return this.repository.findById(id);
     }
 
-    public resolverPorReferencia(referencia: number | string): ICategoria | undefined {
+    public async obtenerPorIdEnBd(id: number): Promise<ICategoria | undefined> {
+        return this.postgresRepo.findById(id);
+    }
+
+    public resolverPorReferencia(
+        referencia: number | string
+    ): ICategoria | undefined {
         return this.repository.resolverPorReferencia(referencia);
+    }
+
+    public async resolverPorReferenciaEnBd(
+        referencia: number | string
+    ): Promise<ICategoria | undefined> {
+        return this.postgresRepo.resolverPorReferencia(referencia);
     }
 
     public crear(datos: { nombre: string; slug?: string }): ICategoria {
@@ -60,7 +82,10 @@ export class CategoriaService {
                 ? generarSlugCategoria(datos.slug)
                 : generarSlugCategoria(nombreLimpio);
 
-        if (this.repository.findBySlug(slugObjetivo) || this.repository.findByNombre(nombreLimpio)) {
+        if (
+            this.repository.findBySlug(slugObjetivo) ||
+            this.repository.findByNombre(nombreLimpio)
+        ) {
             throw new ErrorIntegridadCategoria(
                 `Ya existe una categoría registrada con el nombre o slug '${nombreLimpio}'`,
                 409
@@ -68,6 +93,34 @@ export class CategoriaService {
         }
 
         return this.repository.create({
+            nombre: nombreLimpio,
+            slug: slugObjetivo,
+        });
+    }
+
+    public async crearEnBd(datos: {
+        nombre: string;
+        slug?: string;
+    }): Promise<ICategoria> {
+        const nombreLimpio = datos.nombre.trim();
+        const slugObjetivo =
+            datos.slug && datos.slug.trim()
+                ? generarSlugCategoria(datos.slug)
+                : generarSlugCategoria(nombreLimpio);
+
+        const [porSlug, porNombre] = await Promise.all([
+            this.postgresRepo.findBySlug(slugObjetivo),
+            this.postgresRepo.findByNombre(nombreLimpio),
+        ]);
+
+        if (porSlug || porNombre) {
+            throw new ErrorIntegridadCategoria(
+                `Ya existe una categoría registrada con el nombre o slug '${nombreLimpio}'`,
+                409
+            );
+        }
+
+        return this.postgresRepo.create({
             nombre: nombreLimpio,
             slug: slugObjetivo,
         });
@@ -103,6 +156,40 @@ export class CategoriaService {
         return this.repository.update(id, datos);
     }
 
+    public async actualizarEnBd(
+        id: number,
+        datos: Partial<Omit<ICategoria, 'id'>>
+    ): Promise<ICategoria | null> {
+        const actual = await this.postgresRepo.findById(id);
+        if (!actual) return null;
+
+        if (datos.nombre !== undefined) {
+            const duplicadaNombre = await this.postgresRepo.findByNombre(
+                datos.nombre
+            );
+            if (duplicadaNombre && duplicadaNombre.id !== id) {
+                throw new ErrorIntegridadCategoria(
+                    `Ya existe otra categoría con el nombre '${datos.nombre.trim()}'`,
+                    409
+                );
+            }
+        }
+
+        if (datos.slug !== undefined && datos.slug.trim()) {
+            const duplicadaSlug = await this.postgresRepo.findBySlug(
+                datos.slug
+            );
+            if (duplicadaSlug && duplicadaSlug.id !== id) {
+                throw new ErrorIntegridadCategoria(
+                    `Ya existe otra categoría con el slug '${generarSlugCategoria(datos.slug)}'`,
+                    409
+                );
+            }
+        }
+
+        return this.postgresRepo.update(id, datos);
+    }
+
     public eliminar(id: number): boolean {
         const actual = this.repository.findById(id);
         if (!actual) return false;
@@ -116,6 +203,21 @@ export class CategoriaService {
         }
 
         return this.repository.delete(id);
+    }
+
+    public async eliminarEnBd(id: number): Promise<boolean> {
+        const actual = await this.postgresRepo.findById(id);
+        if (!actual) return false;
+
+        // Integridad referencial ON DELETE RESTRICT en PostgreSQL
+        if (await this.prestadorPostgresRepo.existsByCategoriaId(id)) {
+            throw new ErrorIntegridadCategoria(
+                `No se puede eliminar la categoría '${actual.nombre}' porque tiene prestadores asociados`,
+                409
+            );
+        }
+
+        return this.postgresRepo.delete(id);
     }
 
     private normalizarTexto(texto: string): string {

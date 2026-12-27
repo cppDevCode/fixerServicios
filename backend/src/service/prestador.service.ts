@@ -1,19 +1,28 @@
 import { IFiltrosPrestador } from '../interfaces/filtro.prestador.interface';
-import { IPrestador, IPrestadorEntidad } from '../interfaces/prestador.interface';
+import {
+    IPrestador,
+    IPrestadorEntidad,
+} from '../interfaces/prestador.interface';
 import {
     CategoriaRepository,
+    categoriaPostgresRepositorySingleton,
     categoriaRepositorySingleton,
+    PrismaCategoriaRepository,
 } from '../repository/categoria.repository';
 import {
     PrestadorRepository,
+    prestadorPostgresRepositorySingleton,
     prestadorRepositorySingleton,
+    PrismaPrestadorRepository,
 } from '../repository/prestador.repository';
 import {
     ResenaRepository,
     resenaRepositorySingleton,
 } from '../repository/resena.repository';
 import {
+    PrismaUbicacionRepository,
     UbicacionRepository,
+    ubicacionPostgresRepositorySingleton,
     ubicacionRepositorySingleton,
 } from '../repository/ubicacion.repository';
 import {
@@ -48,7 +57,10 @@ export class PrestadorService {
         private readonly categoriaRepo: CategoriaRepository = categoriaRepositorySingleton,
         private readonly ubicacionRepo: UbicacionRepository = ubicacionRepositorySingleton,
         private readonly resenaRepo: ResenaRepository = resenaRepositorySingleton,
-        private readonly usuarioRepo: UsuarioRepository = usuarioRepositorySingleton
+        private readonly usuarioRepo: UsuarioRepository = usuarioRepositorySingleton,
+        private readonly postgresRepo: PrismaPrestadorRepository = prestadorPostgresRepositorySingleton,
+        private readonly categoriaPostgresRepo: PrismaCategoriaRepository = categoriaPostgresRepositorySingleton,
+        private readonly ubicacionPostgresRepo: PrismaUbicacionRepository = ubicacionPostgresRepositorySingleton
     ) {}
 
     public listar(filtros: IFiltrosPrestador) {
@@ -74,7 +86,8 @@ export class PrestadorService {
                 }
                 return (
                     String(p.categoriaId) === rubroBuscado ||
-                    this.normalizarTexto(p.categoriaNombre || '') === rubroBuscado
+                    this.normalizarTexto(p.categoriaNombre || '') ===
+                        rubroBuscado
                 );
             });
         }
@@ -97,6 +110,36 @@ export class PrestadorService {
             );
         }
 
+        // Filtro booleano por matrícula profesional
+        if (filtros.matriculado === true) {
+            resultado = resultado.filter((p) =>
+                Boolean(p.matricula && p.matricula.trim() !== '')
+            );
+        } else if (filtros.matriculado === false) {
+            resultado = resultado.filter(
+                (p) => !p.matricula || p.matricula.trim() === ''
+            );
+        }
+
+        // Filtro booleano por garantía ofrecida
+        if (filtros.garantia !== undefined) {
+            resultado = resultado.filter(
+                (p) => Boolean(p.ofreceGarantia) === Boolean(filtros.garantia)
+            );
+        }
+
+        // Filtro por calificación mínima (ej. 4.8+ en catálogo de profesionales)
+        if (
+            filtros.ratingMin !== undefined &&
+            Number.isFinite(filtros.ratingMin) &&
+            filtros.ratingMin > 0
+        ) {
+            const minimo = filtros.ratingMin;
+            resultado = resultado.filter(
+                (p) => (p.ratingPromedio ?? 0) >= minimo
+            );
+        }
+
         if (filtros.search) {
             const termino = this.normalizarTexto(filtros.search);
             resultado = resultado.filter(
@@ -107,6 +150,7 @@ export class PrestadorService {
                         termino
                     ) ||
                     this.normalizarTexto(p.acercaDe).includes(termino) ||
+                    this.normalizarTexto(p.matricula || '').includes(termino) ||
                     this.normalizarTexto(p.categoriaNombre || '').includes(
                         termino
                     ) ||
@@ -150,9 +194,41 @@ export class PrestadorService {
         };
     }
 
+    public async listarEnBd(filtros: IFiltrosPrestador) {
+        const page = Math.max(1, filtros.page || 1);
+        const limit = Math.max(1, filtros.limit || 10);
+
+        let categoriaIdResuelta: number | undefined;
+        if (filtros.rubro && filtros.rubro.trim() !== '') {
+            const cat = await this.categoriaPostgresRepo.resolverPorReferencia(
+                filtros.rubro
+            );
+            categoriaIdResuelta = cat?.id;
+        }
+
+        const { datos, total } = await this.postgresRepo.listarPaginado(
+            { ...filtros, page, limit },
+            categoriaIdResuelta
+        );
+
+        return {
+            datos,
+            meta: {
+                pagina: page,
+                limit,
+                total,
+                totalPages: Math.ceil(total / limit) || 1,
+            },
+        };
+    }
+
     public obtenerPorId(id: number): IPrestador | undefined {
         const entidad = this.repository.findById(id);
         return entidad ? this.enriquecerPrestador(entidad) : undefined;
+    }
+
+    public async obtenerPorIdEnBd(id: number): Promise<IPrestador | undefined> {
+        return this.postgresRepo.findByIdEnriquecido(id);
     }
 
     public crear(datos: DatosCrearPrestador): IPrestador {
@@ -173,7 +249,6 @@ export class PrestadorService {
             radio: datos.radio,
         });
 
-        // ratingPromedio no se persiste: es un atributo derivado desde RESENA
         const entidadCreada = this.repository.create({
             nombre: datos.nombre,
             apellido: datos.apellido,
@@ -188,6 +263,49 @@ export class PrestadorService {
         });
 
         return this.enriquecerPrestador(entidadCreada);
+    }
+
+    public async crearEnBd(datos: DatosCrearPrestador): Promise<IPrestador> {
+        const categoria =
+            await this.categoriaPostgresRepo.resolverPorReferencia(
+                datos.categoriaId
+            );
+        if (!categoria) {
+            throw new ErrorValidacionPrestador(
+                `La categoría '${datos.categoriaId}' no existe`
+            );
+        }
+
+        const ubicacionId = await this.resolverUbicacionIdEnBd({
+            ubicacionId: datos.ubicacionId,
+            provincia: datos.provincia,
+            localidad: datos.localidad,
+            codigoPostal: datos.codigoPostal,
+            radio: datos.radio,
+        });
+
+        const entidadCreada = await this.postgresRepo.create({
+            nombre: datos.nombre,
+            apellido: datos.apellido,
+            fotoUrl: datos.fotoUrl,
+            matricula: datos.matricula,
+            aniosExperiencia: datos.aniosExperiencia,
+            acercaDe: datos.acercaDe,
+            ofreceGarantia: datos.ofreceGarantia,
+            categoriaId: categoria.id,
+            ubicacionId,
+            telefono: datos.telefono,
+        });
+
+        const enriquecido = await this.postgresRepo.findByIdEnriquecido(
+            entidadCreada.id
+        );
+        return (
+            enriquecido ?? {
+                ...entidadCreada,
+                categoriaNombre: categoria.nombre,
+            }
+        );
     }
 
     public actualizar(
@@ -235,7 +353,9 @@ export class PrestadorService {
 
         const patch: Partial<Omit<IPrestadorEntidad, 'id'>> = {
             ...(datos.nombre !== undefined ? { nombre: datos.nombre } : {}),
-            ...(datos.apellido !== undefined ? { apellido: datos.apellido } : {}),
+            ...(datos.apellido !== undefined
+                ? { apellido: datos.apellido }
+                : {}),
             ...(Object.prototype.hasOwnProperty.call(datos, 'fotoUrl')
                 ? { fotoUrl: datos.fotoUrl }
                 : {}),
@@ -245,29 +365,123 @@ export class PrestadorService {
             ...(datos.aniosExperiencia !== undefined
                 ? { aniosExperiencia: datos.aniosExperiencia }
                 : {}),
-            ...(datos.acercaDe !== undefined ? { acercaDe: datos.acercaDe } : {}),
+            ...(datos.acercaDe !== undefined
+                ? { acercaDe: datos.acercaDe }
+                : {}),
             ...(datos.ofreceGarantia !== undefined
                 ? { ofreceGarantia: datos.ofreceGarantia }
                 : {}),
             ...(categoriaIdResuelta !== undefined
                 ? { categoriaId: categoriaIdResuelta }
                 : {}),
-            ...(tieneCambioUbicacion ? { ubicacionId: ubicacionIdResuelta } : {}),
-            ...(datos.telefono !== undefined ? { telefono: datos.telefono } : {}),
+            ...(tieneCambioUbicacion
+                ? { ubicacionId: ubicacionIdResuelta }
+                : {}),
+            ...(datos.telefono !== undefined
+                ? { telefono: datos.telefono }
+                : {}),
         };
 
         const actualizada = this.repository.update(id, patch);
         return actualizada ? this.enriquecerPrestador(actualizada) : null;
     }
 
+    public async actualizarEnBd(
+        id: number,
+        datos: DatosActualizarPrestador
+    ): Promise<IPrestador | null> {
+        const actual = await this.postgresRepo.findById(id);
+        if (!actual) return null;
+
+        let categoriaIdResuelta: number | undefined;
+        if (datos.categoriaId !== undefined) {
+            const categoria =
+                await this.categoriaPostgresRepo.resolverPorReferencia(
+                    datos.categoriaId
+                );
+            if (!categoria) {
+                throw new ErrorValidacionPrestador(
+                    `La categoría '${datos.categoriaId}' no existe`
+                );
+            }
+            categoriaIdResuelta = categoria.id;
+        }
+
+        const tieneCambioUbicacion =
+            datos.ubicacionId !== undefined ||
+            datos.provincia !== undefined ||
+            datos.localidad !== undefined ||
+            datos.codigoPostal !== undefined ||
+            datos.radio !== undefined;
+
+        let ubicacionIdResuelta = actual.ubicacionId;
+        if (tieneCambioUbicacion) {
+            const ubicacionActual = actual.ubicacionId
+                ? await this.ubicacionPostgresRepo.findById(actual.ubicacionId)
+                : undefined;
+
+            ubicacionIdResuelta = await this.resolverUbicacionIdEnBd({
+                ubicacionId: datos.ubicacionId,
+                provincia: datos.provincia ?? ubicacionActual?.provincia,
+                localidad: datos.localidad ?? ubicacionActual?.localidad,
+                codigoPostal:
+                    datos.codigoPostal ?? ubicacionActual?.codigoPostal,
+                radio: datos.radio ?? ubicacionActual?.radio,
+            });
+        }
+
+        const patch: Partial<Omit<IPrestadorEntidad, 'id'>> = {
+            ...(datos.nombre !== undefined ? { nombre: datos.nombre } : {}),
+            ...(datos.apellido !== undefined
+                ? { apellido: datos.apellido }
+                : {}),
+            ...(Object.prototype.hasOwnProperty.call(datos, 'fotoUrl')
+                ? { fotoUrl: datos.fotoUrl }
+                : {}),
+            ...(Object.prototype.hasOwnProperty.call(datos, 'matricula')
+                ? { matricula: datos.matricula }
+                : {}),
+            ...(datos.aniosExperiencia !== undefined
+                ? { aniosExperiencia: datos.aniosExperiencia }
+                : {}),
+            ...(datos.acercaDe !== undefined
+                ? { acercaDe: datos.acercaDe }
+                : {}),
+            ...(datos.ofreceGarantia !== undefined
+                ? { ofreceGarantia: datos.ofreceGarantia }
+                : {}),
+            ...(categoriaIdResuelta !== undefined
+                ? { categoriaId: categoriaIdResuelta }
+                : {}),
+            ...(tieneCambioUbicacion
+                ? { ubicacionId: ubicacionIdResuelta }
+                : {}),
+            ...(datos.telefono !== undefined
+                ? { telefono: datos.telefono }
+                : {}),
+        };
+
+        const actualizada = await this.postgresRepo.update(id, patch);
+        if (!actualizada) return null;
+
+        return (
+            (await this.postgresRepo.findByIdEnriquecido(id)) ?? {
+                ...actualizada,
+            }
+        );
+    }
+
     public eliminar(id: number): boolean {
         const eliminado = this.repository.delete(id);
         if (eliminado) {
-            // Integridad referencial ON DELETE CASCADE hacia RESENA y ON DELETE SET NULL hacia USUARIO
             this.resenaRepo.deleteByPrestadorId(id);
             this.usuarioRepo.desvincularPrestador(id);
         }
         return eliminado;
+    }
+
+    public async eliminarEnBd(id: number): Promise<boolean> {
+        return this.postgresRepo.delete(id);
     }
 
     private resolverUbicacionId(datos: {
@@ -301,6 +515,47 @@ export class PrestadorService {
         }
 
         const ubicacion = this.ubicacionRepo.findOrCreate({
+            provincia: datos.provincia,
+            localidad: datos.localidad,
+            codigoPostal: datos.codigoPostal,
+            radio: datos.radio,
+        });
+        return ubicacion.id;
+    }
+
+    private async resolverUbicacionIdEnBd(datos: {
+        ubicacionId?: number;
+        provincia?: string;
+        localidad?: string;
+        codigoPostal?: string;
+        radio?: number;
+    }): Promise<number | undefined> {
+        if (datos.ubicacionId !== undefined) {
+            const existente = await this.ubicacionPostgresRepo.findById(
+                datos.ubicacionId
+            );
+            if (!existente) {
+                throw new ErrorValidacionPrestador(
+                    `La ubicación con id ${datos.ubicacionId} no existe`
+                );
+            }
+            return existente.id;
+        }
+
+        const tieneDatosGeo = Boolean(
+            (datos.provincia && datos.provincia.trim() !== '') ||
+                (datos.localidad && datos.localidad.trim() !== '') ||
+                (datos.codigoPostal && datos.codigoPostal.trim() !== '') ||
+                (datos.radio !== undefined &&
+                    Number.isFinite(datos.radio) &&
+                    datos.radio > 0)
+        );
+
+        if (!tieneDatosGeo) {
+            return undefined;
+        }
+
+        const ubicacion = await this.ubicacionPostgresRepo.findOrCreate({
             provincia: datos.provincia,
             localidad: datos.localidad,
             codigoPostal: datos.codigoPostal,
