@@ -104,7 +104,8 @@ fixerServicios/
     ├── fase4-dabus-testing-postman.md
     ├── fase5-baldres-arquitectura-normalizacion-seguridad.md
     ├── fase5-belardinelli-ux-navegacion-exportacion.md
-    └── fase5-dabus-onboarding-mapa-cobertura-der.md
+    ├── fase5-dabus-onboarding-mapa-cobertura-der.md
+    └── fase6-baldres-postgresql-jwt-filtros.md
 ```
 
 ---
