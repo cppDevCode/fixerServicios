@@ -1,10 +1,16 @@
 import ExcelJS from 'exceljs';
 import type {
     FormatoExportacion,
+    ICategoria,
+    IFiltrosPrestador,
     IPrestador,
     ITelefonoPrestador,
 } from '../interfaces/prestador.interface';
-import { obtenerNombreCategoria } from './prestador.service';
+import {
+    API_BASE_URL,
+    obtenerNombreCategoria,
+    obtenerPrestadores,
+} from './prestador.service';
 
 export interface ResultadoArchivoCatalogo {
     contenido: string | Uint8Array;
@@ -13,7 +19,9 @@ export interface ResultadoArchivoCatalogo {
     totalRegistros: number;
 }
 
-export function formatearTelefonoPrestador(telefono?: ITelefonoPrestador): string {
+export function formatearTelefonoPrestador(
+    telefono?: ITelefonoPrestador
+): string {
     if (!telefono || !telefono.nroTelefono || !telefono.nroTelefono.trim()) {
         return 'Sin teléfono';
     }
@@ -36,7 +44,10 @@ export function sanitizarTextoPdf(texto: string): string {
         .replace(/\)/g, '\\)');
 }
 
-export function generarContenidoPdf(prestadores: IPrestador[]): string {
+export function generarContenidoPdf(
+    prestadores: IPrestador[],
+    categorias?: ICategoria[]
+): string {
     const lineas: string[] = [
         'Fixer Servicios - Catalogo de Prestadores',
         `Total de registros exportados: ${prestadores.length}`,
@@ -49,9 +60,12 @@ export function generarContenidoPdf(prestadores: IPrestador[]): string {
         for (const p of prestadores) {
             const matricula = p.matricula ? p.matricula : 'S/M';
             const garantia = p.ofreceGarantia ? 'Si' : 'No';
-            const rating = p.ratingPromedio !== undefined ? p.ratingPromedio.toFixed(1) : '-';
+            const rating =
+                p.ratingPromedio !== undefined
+                    ? p.ratingPromedio.toFixed(1)
+                    : '-';
             const tel = formatearTelefonoPrestador(p.telefono);
-            const rubro = obtenerNombreCategoria(p);
+            const rubro = obtenerNombreCategoria(p, categorias);
             lineas.push(
                 `#${p.id} ${p.nombre} ${p.apellido} | ${rubro} | Mat: ${matricula} | Exp: ${p.aniosExperiencia}a | Garantia: ${garantia} | Tel: ${tel} | Rating: ${rating}`
             );
@@ -85,7 +99,8 @@ export function generarContenidoPdf(prestadores: IPrestador[]): string {
 }
 
 export async function generarExcelCatalogo(
-    prestadores: IPrestador[]
+    prestadores: IPrestador[],
+    categorias?: ICategoria[]
 ): Promise<ExcelJS.Buffer> {
     const libro = new ExcelJS.Workbook();
 
@@ -102,6 +117,7 @@ export async function generarExcelCatalogo(
         { header: 'Teléfono', key: 'telefono', width: 22 },
         { header: 'Calificación', key: 'calificacion', width: 15 },
         { header: 'Acerca de', key: 'acercaDe', width: 45 },
+        { header: 'Localidad', key: 'localidad', width: 22 },
     ];
 
     prestadores.forEach((p) => {
@@ -109,7 +125,8 @@ export async function generarExcelCatalogo(
             id: p.id,
             nombre: p.nombre,
             apellido: p.apellido,
-            rubro: obtenerNombreCategoria(p),
+            rubro: obtenerNombreCategoria(p, categorias),
+            localidad: p.localidad ?? '-',
             matricula: p.matricula ?? 'Sin matrícula',
             experiencia: p.aniosExperiencia,
             garantia: p.ofreceGarantia ? 'Sí' : 'No',
@@ -160,18 +177,19 @@ export async function generarExcelCatalogo(
 
 export async function generarArchivoCatalogo(
     prestadores: IPrestador[],
-    formato: FormatoExportacion
+    formato: FormatoExportacion,
+    categorias?: ICategoria[]
 ): Promise<ResultadoArchivoCatalogo> {
     if (formato === 'pdf') {
         return {
-            contenido: generarContenidoPdf(prestadores),
+            contenido: generarContenidoPdf(prestadores, categorias),
             mimeType: 'application/pdf',
             nombreArchivo: 'catalogo-prestadores.pdf',
             totalRegistros: prestadores.length,
         };
     }
 
-    const buffer = await generarExcelCatalogo(prestadores);
+    const buffer = await generarExcelCatalogo(prestadores, categorias);
 
     return {
         contenido: new Uint8Array(buffer),
@@ -184,9 +202,14 @@ export async function generarArchivoCatalogo(
 
 export async function exportarCatalogoPrestadores(
     prestadores: IPrestador[],
-    formato: FormatoExportacion
+    formato: FormatoExportacion,
+    categorias?: ICategoria[]
 ): Promise<ResultadoArchivoCatalogo> {
-    const archivo = await generarArchivoCatalogo(prestadores, formato);
+    const archivo = await generarArchivoCatalogo(
+        prestadores,
+        formato,
+        categorias
+    );
 
     if (
         typeof window !== 'undefined' &&
@@ -213,4 +236,28 @@ export async function exportarCatalogoPrestadores(
     }
 
     return archivo;
+}
+
+/**
+ * Consulta en Backend todos los registros que coinciden con los filtros activos
+ * (enviando automáticamente el JWT Bearer de la sesión activa) y genera la descarga
+ * en formato .pdf o .xlsx.
+ */
+export async function exportarCatalogoFiltradoDesdeBackend(
+    filtros: Omit<IFiltrosPrestador, 'page'>,
+    formato: FormatoExportacion,
+    categorias?: ICategoria[],
+    baseUrl: string = API_BASE_URL
+): Promise<ResultadoArchivoCatalogo> {
+    const limiteExportacion = Math.max(filtros.limit ?? 1000, 1);
+    const respuesta = await obtenerPrestadores(
+        {
+            ...filtros,
+            page: 1,
+            limit: limiteExportacion,
+        },
+        baseUrl
+    );
+
+    return exportarCatalogoPrestadores(respuesta.datos, formato, categorias);
 }

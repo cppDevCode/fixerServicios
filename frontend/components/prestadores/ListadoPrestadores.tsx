@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import {
+    DEBOUNCE_BUSQUEDA_MS,
+    useDebounce,
+} from '../../hooks/useDebounce';
 import type {
     FormatoExportacion,
     ICategoria,
     IPrestador,
 } from '../../interfaces/prestador.interface';
 import {
+    exportarCatalogoFiltradoDesdeBackend,
     exportarCatalogoPrestadores,
     formatearTelefonoPrestador,
 } from '../../services/exportarCatalogo.service';
@@ -40,7 +45,14 @@ export function ListadoPrestadores({
         categoriasIniciales ?? CATEGORIAS_POR_DEFECTO
     );
     const [search, setSearch] = useState('');
+    const searchDebounced = useDebounce(search, DEBOUNCE_BUSQUEDA_MS);
     const [rubro, setRubro] = useState('');
+    const [filtroGarantia, setFiltroGarantia] = useState<
+        '' | 'true' | 'false'
+    >('');
+    const [filtroMatriculado, setFiltroMatriculado] = useState<
+        '' | 'true' | 'false'
+    >('');
     const [sortBy, setSortBy] = useState<keyof IPrestador>('nombre');
     const [order, setOrder] = useState<'asc' | 'desc'>('asc');
     const [page, setPage] = useState(1);
@@ -58,6 +70,23 @@ export function ListadoPrestadores({
     const [mensajeExportacion, setMensajeExportacion] = useState<string | null>(
         null
     );
+    const [errorExportacion, setErrorExportacion] = useState<string | null>(
+        null
+    );
+
+    const garantiaActiva =
+        filtroGarantia === 'true'
+            ? true
+            : filtroGarantia === 'false'
+              ? false
+              : undefined;
+
+    const matriculadoActivo =
+        filtroMatriculado === 'true'
+            ? true
+            : filtroMatriculado === 'false'
+              ? false
+              : undefined;
 
     useEffect(() => {
         if (categoriasIniciales && categoriasIniciales.length > 0) {
@@ -96,7 +125,9 @@ export function ListadoPrestadores({
                     page,
                     limit,
                     rubro: rubro || undefined,
-                    search: search || undefined,
+                    search: searchDebounced || undefined,
+                    garantia: garantiaActiva,
+                    matriculado: matriculadoActivo,
                     sortBy,
                     order,
                 });
@@ -131,7 +162,9 @@ export function ListadoPrestadores({
         page,
         limit,
         rubro,
-        search,
+        searchDebounced,
+        garantiaActiva,
+        matriculadoActivo,
         sortBy,
         order,
         versionCatalogo,
@@ -151,26 +184,38 @@ export function ListadoPrestadores({
         if (exportando) return;
         setExportando(true);
         setMensajeExportacion(null);
+        setErrorExportacion(null);
 
         try {
-            const respuesta = prestadoresIniciales
-                ? { datos: prestadoresIniciales }
-                : await obtenerPrestadores({
-                    page: 1,
-                    limit: Math.max(total, 1),
-                    rubro: rubro || undefined,
-                    search: search || undefined,
-                    sortBy,
-                    order,
-                });
-
-            const resultado = await exportarCatalogoPrestadores(
-                respuesta.datos,
-                formatoExportacion
-            );
+            const terminoExportacion = (searchDebounced || search).trim();
+            const resultado = prestadoresIniciales
+                ? await exportarCatalogoPrestadores(
+                      prestadoresIniciales,
+                      formatoExportacion,
+                      categorias
+                  )
+                : await exportarCatalogoFiltradoDesdeBackend(
+                      {
+                          limit: Math.max(total, 1000),
+                          rubro: rubro || undefined,
+                          search: terminoExportacion || undefined,
+                          garantia: garantiaActiva,
+                          matriculado: matriculadoActivo,
+                          sortBy,
+                          order,
+                      },
+                      formatoExportacion,
+                      categorias
+                  );
 
             setMensajeExportacion(
                 `Catálogo exportado (${resultado.nombreArchivo} - ${resultado.totalRegistros} registros).`
+            );
+        } catch (err) {
+            setErrorExportacion(
+                err instanceof Error
+                    ? err.message
+                    : 'No se pudo exportar el catálogo de prestadores.'
             );
         } finally {
             setExportando(false);
@@ -180,11 +225,22 @@ export function ListadoPrestadores({
     const limpiarFiltros = () => {
         setSearch('');
         setRubro('');
+        setFiltroGarantia('');
+        setFiltroMatriculado('');
         setSortBy('nombre');
         setOrder('asc');
         setLimit(10);
         setPage(1);
     };
+
+    const hayFiltrosActivos = Boolean(
+        search ||
+            rubro ||
+            filtroGarantia ||
+            filtroMatriculado ||
+            sortBy !== 'nombre' ||
+            order !== 'asc'
+    );
 
     return (
         <section
@@ -225,6 +281,42 @@ export function ListadoPrestadores({
                                     {cat.nombre}
                                 </option>
                             ))}
+                        </select>
+                    </div>
+
+                    <div className="prestadores-campo">
+                        <label htmlFor="filtro-matriculado">Matrícula</label>
+                        <select
+                            id="filtro-matriculado"
+                            value={filtroMatriculado}
+                            onChange={(e) => {
+                                setFiltroMatriculado(
+                                    e.target.value as '' | 'true' | 'false'
+                                );
+                                setPage(1);
+                            }}
+                        >
+                            <option value="">Todos</option>
+                            <option value="true">Matriculados</option>
+                            <option value="false">Sin matrícula</option>
+                        </select>
+                    </div>
+
+                    <div className="prestadores-campo">
+                        <label htmlFor="filtro-garantia">Garantía</label>
+                        <select
+                            id="filtro-garantia"
+                            value={filtroGarantia}
+                            onChange={(e) => {
+                                setFiltroGarantia(
+                                    e.target.value as '' | 'true' | 'false'
+                                );
+                                setPage(1);
+                            }}
+                        >
+                            <option value="">Todas</option>
+                            <option value="true">Con garantía</option>
+                            <option value="false">Sin garantía</option>
                         </select>
                     </div>
 
@@ -286,7 +378,7 @@ export function ListadoPrestadores({
 
                 <div className="prestadores-barra-inferior">
                     <div>
-                        {(search || rubro || sortBy !== 'nombre' || order !== 'asc') && (
+                        {hayFiltrosActivos && (
                             <button
                                 type="button"
                                 className="btn-prestador btn-prestador--secundario"
@@ -338,6 +430,15 @@ export function ListadoPrestadores({
                         role="status"
                     >
                         {mensajeExportacion}
+                    </p>
+                )}
+
+                {errorExportacion && (
+                    <p
+                        className="prestadores-alerta prestadores-alerta--error"
+                        role="alert"
+                    >
+                        {errorExportacion}
                     </p>
                 )}
             </div>
@@ -414,7 +515,10 @@ export function ListadoPrestadores({
                                         </td>
                                         <td>
                                             <span className="badge-prestador badge-prestador--rubro">
-                                                {obtenerNombreCategoria(p, categorias)}
+                                                {obtenerNombreCategoria(
+                                                    p,
+                                                    categorias
+                                                )}
                                             </span>
                                         </td>
                                         <td>

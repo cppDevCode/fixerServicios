@@ -37,6 +37,9 @@ export interface IFiltrosPrestador {
     provincia?: string;
     localidad?: string;
     search?: string;
+    matriculado?: boolean;
+    garantia?: boolean;
+    ratingMin?: number;
     sortBy?: keyof IPrestador;
     order?: 'asc' | 'desc';
 }
