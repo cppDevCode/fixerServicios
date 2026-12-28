@@ -12,6 +12,7 @@ router.post('/auth/verificar-otp', controller.verificarOtp);
 router.post('/auth/reenviar-otp', controller.reenviarOtp);
 router.post('/auth/pregunta-secreta', controller.getPreguntaSecreta);
 router.post('/auth/recuperar-password', controller.recuperarPassword);
+router.post('/auth/restablecer-password', controller.restablecerPassword);
 router.post('/auth/cambiar-password', controller.cambiarPassword);
 // Rutas de Usuarios 
 router.get('/usuarios', verificarPermisoAdminUsuarios, controller.getAll);

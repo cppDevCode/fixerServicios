@@ -477,10 +477,42 @@ export class UsuarioController {
         next: NextFunction
     ) => {
         try {
-            const { email, respuesta } = req.body ?? {};
-            const result = await this.service.recuperarPassword(email, respuesta);
-            res.status(200).json({ code: 200, msg: 'Ok', data: result });
+            const { email } = req.body ?? {};
+            const result = await this.service.solicitarRecuperacionPassword(
+                typeof email === 'string' ? email : ''
+            );
+            res.status(200).json({
+                code: 200,
+                msg: result.mensaje,
+                data: result,
+            });
         } catch (error: unknown) {
+            next(error);
+        }
+    };
+
+    restablecerPassword = async (
+        req: Request,
+        res: Response,
+        next: NextFunction
+    ) => {
+        try {
+            const { token, nuevaPassword } = req.body ?? {};
+            const result = await this.service.restablecerPasswordPorToken(
+                typeof token === 'string' ? token : '',
+                typeof nuevaPassword === 'string' ? nuevaPassword : ''
+            );
+            res.status(200).json({
+                code: 200,
+                msg: result.mensaje,
+                data: null,
+            });
+        } catch (error: unknown) {
+            if (error instanceof ErrorValidacionUsuario) {
+                return res
+                    .status(400)
+                    .json({ code: 400, msg: error.message, data: null });
+            }
             next(error);
         }
     };

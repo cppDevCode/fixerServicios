@@ -63,6 +63,16 @@ export class TokenSeguridadRepository implements ITokenSeguridadRepository {
         return null;
     }
 
+    async findByCodigoHashYTipo(
+        codigoHash: string,
+        tipo: TipoTokenSeguridad
+    ): Promise<ITokenSeguridad | null> {
+        const encontrado = this.tokens.find(
+            (t) => t.codigoHash === codigoHash && t.tipo === tipo
+        );
+        return encontrado ? this.clonar(encontrado) : null;
+    }
+
     async invalidarActivosPorUsuarioYTipo(
         usuarioId: number,
         tipo: TipoTokenSeguridad,

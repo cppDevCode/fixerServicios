@@ -1,8 +1,11 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { ITokenSeguridadRepository } from '../interfaces/tokenSeguridad.interface';
 import {
     IActualizarUsuarioPayload,
     IUsuario,
     IUsuarioPublico,
 } from '../interfaces/usuario.interface';
+import { tokenSeguridadRepositorySingleton } from '../repository/tokenSeguridad.repository';
 import {
     UbicacionRepository,
     ubicacionRepositorySingleton,
@@ -25,10 +28,17 @@ export const MAX_INTENTOS_FALLIDOS_PASSWORD = 3;
 export const DURACION_BLOQUEO_MS = 30 * 60 * 1000; // 30 minutos
 export const VENTANA_REENVIO_OTP_MS = 30 * 60 * 1000; // 30 minutos
 export const ESPERA_MINIMA_REENVIO_OTP_MS = 60 * 1000; // 60 segundos
+export const DURACION_RESET_PASSWORD_MS = 30 * 60 * 1000; // 30 minutos
+export const ESPERA_MINIMA_RECUPERACION_PASSWORD_MS = 60 * 1000; // 60 segundos
 
+const FRONTEND_URL_FALLBACK = 'http://localhost:5173';
 const MENSAJE_OTP_GENERICO = 'Código de verificación inválido o expirado';
 const MENSAJE_REENVIO_GENERICO =
     'Si existe una verificación pendiente, enviamos un nuevo código a tu correo';
+const MENSAJE_RECUPERACION_GENERICO =
+    'Si el correo está registrado, enviamos un enlace para restablecer tu contraseña';
+const MENSAJE_TOKEN_RESET_INVALIDO =
+    'El enlace de restablecimiento es inválido o ha expirado';
 
 export class ErrorValidacionUsuario extends Error {
     public readonly statusCode = 400;
@@ -99,7 +109,8 @@ export class UsuarioService {
         private readonly repo: UsuarioRepository = usuarioRepositorySingleton,
         private readonly ubicacionRepo: UbicacionRepository = ubicacionRepositorySingleton,
         private readonly otpService: OtpService = otpServiceSingleton,
-        private readonly emailService: EmailService = emailServiceSingleton
+        private readonly emailService: EmailService = emailServiceSingleton,
+        private readonly tokenSeguridadRepo: ITokenSeguridadRepository = tokenSeguridadRepositorySingleton
     ) {}
 
     private validarDatosRegistro(data: Omit<IUsuario, 'id' | 'createdAt'>) {
@@ -746,6 +757,130 @@ export class UsuarioService {
         const user = await this.repo.findByEmail(email);
         if (!user) throw new Error('Usuario no encontrado');
         return { id: user.id, preguntaSecreta: user.preguntaSecreta };
+    }
+
+    async solicitarRecuperacionPassword(
+        email: string,
+        ahoraMs: number = Date.now()
+    ): Promise<{ mensaje: string }> {
+        const emailLimpio = typeof email === 'string' ? email.trim() : '';
+        if (!emailLimpio) {
+            return { mensaje: MENSAJE_RECUPERACION_GENERICO };
+        }
+
+        const user = await this.repo.findByEmail(emailLimpio);
+        if (!user) {
+            return { mensaje: MENSAJE_RECUPERACION_GENERICO };
+        }
+
+        const ultimoToken =
+            await this.tokenSeguridadRepo.findUltimoPorUsuarioYTipo(
+                user.id,
+                'RESET_PASSWORD'
+            );
+        if (
+            ultimoToken &&
+            ahoraMs - ultimoToken.createdAt.getTime() <
+                ESPERA_MINIMA_RECUPERACION_PASSWORD_MS
+        ) {
+            return { mensaje: MENSAJE_RECUPERACION_GENERICO };
+        }
+
+        const ahora = new Date(ahoraMs);
+        await this.tokenSeguridadRepo.invalidarActivosPorUsuarioYTipo(
+            user.id,
+            'RESET_PASSWORD',
+            ahora
+        );
+
+        const tokenPlano = randomBytes(32).toString('hex');
+        const codigoHash = createHash('sha256')
+            .update(tokenPlano)
+            .digest('hex');
+        const expiraEn = new Date(ahoraMs + DURACION_RESET_PASSWORD_MS);
+
+        await this.tokenSeguridadRepo.create({
+            usuarioId: user.id,
+            tipo: 'RESET_PASSWORD',
+            codigoHash,
+            expiraEn,
+            createdAt: ahora,
+        });
+
+        const frontendBase = (
+            process.env.FRONTEND_URL?.trim() || FRONTEND_URL_FALLBACK
+        ).replace(/\/+$/, '');
+        const linkReset = `${frontendBase}/restablecer-password?token=${encodeURIComponent(tokenPlano)}`;
+
+        try {
+            await this.emailService.enviarLinkRecuperacion({
+                destinatario: user.email,
+                nombre: user.nombre,
+                linkReset,
+                minutosValidez: 30,
+            });
+        } catch {
+            // Siempre responde 200 con el mensaje genérico aunque falle el envío
+        }
+
+        return { mensaje: MENSAJE_RECUPERACION_GENERICO };
+    }
+
+    async restablecerPasswordPorToken(
+        tokenPlano: string,
+        nuevaPassword: string,
+        ahoraMs: number = Date.now()
+    ): Promise<{ mensaje: string }> {
+        const tokenLimpio =
+            typeof tokenPlano === 'string' ? tokenPlano.trim() : '';
+        if (!tokenLimpio) {
+            throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
+        }
+
+        if (typeof nuevaPassword !== 'string' || nuevaPassword.length < 6) {
+            throw new ErrorValidacionUsuario(
+                'La contraseña debe tener al menos 6 caracteres'
+            );
+        }
+
+        const codigoHash = createHash('sha256')
+            .update(tokenLimpio)
+            .digest('hex');
+        const registro = await this.tokenSeguridadRepo.findByCodigoHashYTipo(
+            codigoHash,
+            'RESET_PASSWORD'
+        );
+
+        if (
+            !registro ||
+            registro.usadoEn !== null ||
+            ahoraMs >= registro.expiraEn.getTime()
+        ) {
+            throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
+        }
+
+        const usuario = await this.repo.findById(registro.usuarioId);
+        if (!usuario) {
+            throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
+        }
+
+        const passwordHash = await hashearPassword(nuevaPassword);
+        const actualizado = await this.repo.update(usuario.id, {
+            passwordHash,
+            intentosFallidosPassword: 0,
+            bloqueadoHasta: undefined,
+            debeCambiarPassword: false,
+        });
+        if (!actualizado) {
+            throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
+        }
+
+        await this.tokenSeguridadRepo.marcarUsado(
+            registro.id,
+            new Date(ahoraMs)
+        );
+
+        return { mensaje: 'Contraseña restablecida exitosamente' };
     }
 
     async recuperarPassword(email: string, respuestaPlana: string) {

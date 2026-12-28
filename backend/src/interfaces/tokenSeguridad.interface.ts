@@ -35,6 +35,10 @@ export interface ITokenSeguridadRepository {
         usuarioId: number,
         tipo: TipoTokenSeguridad
     ): Promise<ITokenSeguridad | null>;
+    findByCodigoHashYTipo(
+        codigoHash: string,
+        tipo: TipoTokenSeguridad
+    ): Promise<ITokenSeguridad | null>;
     invalidarActivosPorUsuarioYTipo(
         usuarioId: number,
         tipo: TipoTokenSeguridad,
