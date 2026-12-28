@@ -1,9 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { IPrestador } from '../interfaces/prestador.interface';
+import { PropositoOtp } from '../service/otp.service';
 import { PrestadorService } from '../service/prestador.service';
 import {
     ErrorCredencialesInvalidas,
     ErrorCuentaBloqueada,
+    ErrorDemasiadosIntentosOtp,
+    ErrorEnvioCorreoOtp,
     ErrorValidacionUsuario,
     UsuarioService,
 } from '../service/usuario.service';
@@ -11,6 +14,10 @@ import {
 const parsearIdEnteroPositivo = (valor: unknown): number | null => {
     const num = Number(valor);
     return Number.isInteger(num) && num > 0 ? num : null;
+};
+
+const esPropositoOtpValido = (valor: unknown): valor is PropositoOtp => {
+    return valor === 'REGISTRO' || valor === 'LOGIN';
 };
 
 export class UsuarioController {
@@ -144,8 +151,13 @@ export class UsuarioController {
                 }
             }
 
-            // 2. Creación del usuario base vinculado a su prestadorId
-            const nuevoUsuario = await this.service.crearUsuario({
+            // 2. Creación del usuario base vinculado a su prestadorId y envío de OTP de registro
+            const {
+                usuario: nuevoUsuario,
+                requiereOtp,
+                proposito,
+                correoEnviado,
+            } = await this.service.registrarUsuarioConOtp({
                 nombre,
                 apellido,
                 email,
@@ -163,6 +175,9 @@ export class UsuarioController {
                 data: {
                     usuario: nuevoUsuario,
                     prestador: prestadorCreado,
+                    requiereOtp,
+                    proposito,
+                    correoEnviado,
                 },
             });
         } catch (error: unknown) {
@@ -198,9 +213,11 @@ export class UsuarioController {
 
             const result = await this.service.login(email, password);
 
-            res
-                .status(200)
-                .json({ code: 200, msg: 'Login exitoso', data: result });
+            res.status(200).json({
+                code: 200,
+                msg: 'Código de verificación enviado a tu correo',
+                data: result,
+            });
         } catch (error: unknown) {
             if (error instanceof ErrorCuentaBloqueada) {
                 return res.status(423).json({
@@ -212,10 +229,124 @@ export class UsuarioController {
                     },
                 });
             }
+            if (error instanceof ErrorEnvioCorreoOtp) {
+                return res
+                    .status(503)
+                    .json({ code: 503, msg: error.message, data: null });
+            }
             if (error instanceof Error && error.message === 'Credenciales inválidas') {
                 return res
                     .status(401)
                     .json({ code: 401, msg: error.message, data: null });
+            }
+            next(error);
+        }
+    };
+
+    verificarOtp = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { email, codigo, proposito } = req.body ?? {};
+
+            if (
+                typeof email !== 'string' ||
+                email.trim() === '' ||
+                typeof codigo !== 'string' ||
+                codigo.trim() === '' ||
+                !esPropositoOtpValido(proposito)
+            ) {
+                return res.status(400).json({
+                    code: 400,
+                    msg: 'Email, código y propósito válido (REGISTRO o LOGIN) son requeridos',
+                    data: null,
+                });
+            }
+
+            const result = await this.service.verificarOtp(
+                email,
+                codigo,
+                proposito
+            );
+
+            res.status(200).json({
+                code: 200,
+                msg: 'Login exitoso',
+                data: result,
+            });
+        } catch (error: unknown) {
+            if (error instanceof ErrorCuentaBloqueada) {
+                return res.status(423).json({
+                    code: 423,
+                    msg: error.message,
+                    data: {
+                        bloqueadoHasta: error.bloqueadoHasta,
+                        minutosRestantes: error.minutosRestantes,
+                    },
+                });
+            }
+            if (error instanceof ErrorCredencialesInvalidas) {
+                return res.status(401).json({
+                    code: 401,
+                    msg: error.message,
+                    data:
+                        error.intentosRestantes !== undefined
+                            ? { intentosRestantes: error.intentosRestantes }
+                            : null,
+                });
+            }
+            if (error instanceof ErrorValidacionUsuario) {
+                return res
+                    .status(400)
+                    .json({ code: 400, msg: error.message, data: null });
+            }
+            next(error);
+        }
+    };
+
+    reenviarOtp = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const { email, proposito } = req.body ?? {};
+
+            if (
+                typeof email !== 'string' ||
+                email.trim() === '' ||
+                !esPropositoOtpValido(proposito)
+            ) {
+                return res.status(400).json({
+                    code: 400,
+                    msg: 'Email y propósito válido (REGISTRO o LOGIN) son requeridos',
+                    data: null,
+                });
+            }
+
+            const result = await this.service.reenviarOtp(email, proposito);
+
+            res.status(200).json({
+                code: 200,
+                msg: result.mensaje,
+                data: result,
+            });
+        } catch (error: unknown) {
+            if (error instanceof ErrorCuentaBloqueada) {
+                return res.status(423).json({
+                    code: 423,
+                    msg: error.message,
+                    data: {
+                        bloqueadoHasta: error.bloqueadoHasta,
+                        minutosRestantes: error.minutosRestantes,
+                    },
+                });
+            }
+            if (error instanceof ErrorDemasiadosIntentosOtp) {
+                return res.status(429).json({
+                    code: 429,
+                    msg: error.message,
+                    data: { segundosRestantes: error.segundosRestantes },
+                });
+            }
+            if (error instanceof ErrorEnvioCorreoOtp) {
+                return res
+                    .status(503)
+                    .json({ code: 503, msg: error.message, data: null });
             }
             next(error);
         }
@@ -234,20 +365,7 @@ export class UsuarioController {
                     .json({ code: 400, msg: 'ID de usuario inválido', data: null });
             }
 
-            const rolHeader =
-                typeof req.headers['x-usuario-rol'] === 'string'
-                    ? req.headers['x-usuario-rol'].trim().toUpperCase()
-                    : undefined;
-            const usuarioIdHeader = parsearIdEnteroPositivo(
-                req.headers['x-usuario-id']
-            );
-
-            if (
-                rolHeader &&
-                rolHeader !== 'ADMIN' &&
-                usuarioIdHeader !== null &&
-                usuarioIdHeader !== id
-            ) {
+            if (!req.usuario || req.usuario.id !== id) {
                 return res.status(403).json({
                     code: 403,
                     msg: 'Acceso denegado: solo podés cambiar tu propia contraseña',
@@ -319,65 +437,48 @@ export class UsuarioController {
         }
     };
 
-    getPreguntaSecreta = async (
-        req: Request,
-        res: Response,
-        next: NextFunction
-    ) => {
-        try {
-            const { email } = req.body ?? {};
-            const result = await this.service.obtenerPreguntaSecreta(email);
-            res
-                .status(200)
-                .json({ code: 200, msg: 'Pregunta obtenida', data: result });
-        } catch (error: unknown) {
-            if (error instanceof Error && error.message === 'Usuario no encontrado') {
-                return res
-                    .status(404)
-                    .json({ code: 404, msg: error.message, data: null });
-            }
-            next(error);
-        }
-    };
-
     recuperarPassword = async (
         req: Request,
         res: Response,
         next: NextFunction
     ) => {
         try {
-            const { email, respuesta } = req.body ?? {};
-            const result = await this.service.recuperarPassword(email, respuesta);
-            res.status(200).json({ code: 200, msg: 'Ok', data: result });
+            const { email } = req.body ?? {};
+            const result = await this.service.solicitarRecuperacionPassword(
+                typeof email === 'string' ? email : ''
+            );
+            res.status(200).json({
+                code: 200,
+                msg: result.mensaje,
+                data: result,
+            });
         } catch (error: unknown) {
             next(error);
         }
     };
 
-    cambiarPassword = async (
+    restablecerPassword = async (
         req: Request,
         res: Response,
         next: NextFunction
     ) => {
         try {
-            const { email, nuevaPassword } = req.body ?? {};
-            if (!email || !nuevaPassword) {
-                return res
-                    .status(400)
-                    .json({ code: 400, msg: 'Faltan datos obligatorios', data: null });
-            }
-
-            const user = await this.service.obtenerPreguntaSecreta(email);
-            await this.service.actualizarUsuario(user.id, {
-                passwordHash: nuevaPassword,
-            });
-
+            const { token, nuevaPassword } = req.body ?? {};
+            const result = await this.service.restablecerPasswordPorToken(
+                typeof token === 'string' ? token : '',
+                typeof nuevaPassword === 'string' ? nuevaPassword : ''
+            );
             res.status(200).json({
                 code: 200,
-                msg: 'Contraseña actualizada exitosamente',
+                msg: result.mensaje,
                 data: null,
             });
         } catch (error: unknown) {
+            if (error instanceof ErrorValidacionUsuario) {
+                return res
+                    .status(400)
+                    .json({ code: 400, msg: error.message, data: null });
+            }
             next(error);
         }
     };

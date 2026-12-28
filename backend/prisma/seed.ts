@@ -110,6 +110,7 @@ export async function ejecutarSeed(opciones?: {
                 nombre: usuario.nombre,
                 apellido: usuario.apellido,
                 email: usuario.email,
+                passwordHash: usuario.passwordHash,
                 rol: usuario.rol as RolUsuario,
                 emailVerificado: true,
                 prestadorId: usuario.prestadorId ?? null,

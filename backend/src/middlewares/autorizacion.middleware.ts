@@ -128,6 +128,87 @@ export function autorizarRoles(...rolesPermitidos: RolUsuario[]) {
     };
 }
 
+/**
+ * Middleware estricto de autorización por propiedad o rol ADMIN (basado solo en JWT).
+ * Permite el acceso si el usuario autenticado es ADMIN o si su id coincide con `:id`.
+ */
+export function autorizarAdminOPropioUsuario(
+    req: Request,
+    res: Response,
+    next: NextFunction
+): void {
+    if (!req.usuario) {
+        responderNoAutenticado(
+            res,
+            'No autenticado: se requiere token Bearer de sesión'
+        );
+        return;
+    }
+
+    if (req.usuario.rol === 'ADMIN') {
+        next();
+        return;
+    }
+
+    const idObjetivo = Number(req.params.id);
+    if (!Number.isInteger(idObjetivo) || idObjetivo <= 0) {
+        res.status(400).json({
+            code: 400,
+            msg: 'ID de usuario inválido',
+            data: null,
+        });
+        return;
+    }
+
+    if (req.usuario.id !== idObjetivo) {
+        responderAccesoDenegado(
+            res,
+            'Acceso denegado: solo podés consultar o editar tu propio perfil'
+        );
+        return;
+    }
+
+    next();
+}
+
+/**
+ * Middleware estricto de autorización exclusiva para el propio usuario (basado solo en JWT).
+ * Rechaza con 403 a cualquier usuario (incluido ADMIN) cuyo id no coincida con `:id`.
+ */
+export function autorizarSoloPropioUsuario(
+    req: Request,
+    res: Response,
+    next: NextFunction
+): void {
+    if (!req.usuario) {
+        responderNoAutenticado(
+            res,
+            'No autenticado: se requiere token Bearer de sesión'
+        );
+        return;
+    }
+
+    const idObjetivo = Number(req.params.id);
+    if (!Number.isInteger(idObjetivo) || idObjetivo <= 0) {
+        res.status(400).json({
+            code: 400,
+            msg: 'ID de usuario inválido',
+            data: null,
+        });
+        return;
+    }
+
+    if (req.usuario.id !== idObjetivo) {
+        responderAccesoDenegado(
+            res,
+            'Acceso denegado: solo podés cambiar tu propia contraseña'
+        );
+        return;
+    }
+
+    next();
+}
+
 interface IIdentidadResuelta {
     usuario?: IUsuarioAutenticadoJwt;
 }

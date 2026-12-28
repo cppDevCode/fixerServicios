@@ -7,13 +7,16 @@ import {
 
 // Mock normalizado de Usuarios (IDs numéricos homogéneos con RESENA.usuarioId y PRESTADOR.id)
 // Incluye clientes 3..7 referenciados en resena.mock.ts para garantizar integridad referencial.
+const PASSWORD_HASH_MOCK_POR_DEFECTO =
+    '$2b$10$EyRMxD7DoRdsyGmEc32KZ.fK0ENF8Hn/mpbDcChI/wE7oZaq4Vge.';
+
 export const usuariosMock: IUsuario[] = [
     {
         id: 1,
         nombre: 'Bruna',
         apellido: 'Ramírez',
         email: 'bruna@example.com',
-        passwordHash: '123456',
+        passwordHash: PASSWORD_HASH_MOCK_POR_DEFECTO,
         rol: 'ADMIN',
         ubicacionId: 1,
         preguntaSecreta: '¿Nombre de tu primera mascota?',
@@ -25,7 +28,7 @@ export const usuariosMock: IUsuario[] = [
         nombre: 'Carlos',
         apellido: 'Gómez',
         email: 'carlos@example.com',
-        passwordHash: '123456',
+        passwordHash: PASSWORD_HASH_MOCK_POR_DEFECTO,
         rol: 'PRESTADOR',
         prestadorId: 1,
         ubicacionId: 1,
@@ -38,7 +41,7 @@ export const usuariosMock: IUsuario[] = [
         nombre: 'Berta',
         apellido: 'Martínez',
         email: 'berta@example.com',
-        passwordHash: '123456',
+        passwordHash: PASSWORD_HASH_MOCK_POR_DEFECTO,
         rol: 'USUARIO',
         ubicacionId: 3,
         preguntaSecreta: '¿Nombre de tu primera mascota?',
@@ -50,7 +53,7 @@ export const usuariosMock: IUsuario[] = [
         nombre: 'Lucas',
         apellido: 'Pereyra',
         email: 'lucas@example.com',
-        passwordHash: '123456',
+        passwordHash: PASSWORD_HASH_MOCK_POR_DEFECTO,
         rol: 'USUARIO',
         ubicacionId: 2,
         preguntaSecreta: '¿Ciudad de nacimiento?',
@@ -62,7 +65,7 @@ export const usuariosMock: IUsuario[] = [
         nombre: 'Mariana',
         apellido: 'Sosa',
         email: 'mariana@example.com',
-        passwordHash: '123456',
+        passwordHash: PASSWORD_HASH_MOCK_POR_DEFECTO,
         rol: 'USUARIO',
         ubicacionId: 4,
         preguntaSecreta: '¿Nombre de tu primera mascota?',
@@ -74,7 +77,7 @@ export const usuariosMock: IUsuario[] = [
         nombre: 'Nicolás',
         apellido: 'Herrera',
         email: 'nicolas@example.com',
-        passwordHash: '123456',
+        passwordHash: PASSWORD_HASH_MOCK_POR_DEFECTO,
         rol: 'USUARIO',
         ubicacionId: 5,
         preguntaSecreta: '¿Ciudad de nacimiento?',
@@ -86,7 +89,7 @@ export const usuariosMock: IUsuario[] = [
         nombre: 'Florencia',
         apellido: 'Díaz',
         email: 'florencia@example.com',
-        passwordHash: '123456',
+        passwordHash: PASSWORD_HASH_MOCK_POR_DEFECTO,
         rol: 'USUARIO',
         ubicacionId: 1,
         preguntaSecreta: '¿Nombre de tu primera mascota?',

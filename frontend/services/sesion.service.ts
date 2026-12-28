@@ -12,6 +12,130 @@ export interface IUsuarioSesion {
 
 export const EVENTO_CAMBIO_SESION = 'fixer-sesion-cambiada';
 
+export interface ISesionValida {
+    token: string;
+    usuario: IUsuarioSesion;
+}
+
+export type ResultadoAccesoRuta =
+    | {
+          permitido: true;
+          sesion: ISesionValida;
+      }
+    | {
+          permitido: false;
+          redirigirA: '/login' | '/';
+          limpiarSesion: boolean;
+      };
+
+export function obtenerTokenActual(): string | null {
+    if (typeof window === 'undefined' || !window.localStorage) {
+        return null;
+    }
+
+    const token = window.localStorage.getItem('token');
+    return token && token.trim() !== '' ? token.trim() : null;
+}
+
+export function tieneSesionEnStorage(): boolean {
+    if (typeof window === 'undefined' || !window.localStorage) {
+        return false;
+    }
+
+    return Boolean(
+        window.localStorage.getItem('token') ||
+            window.localStorage.getItem('usuario')
+    );
+}
+
+export function decodificarPayloadJwt(
+    token: string
+): Record<string, unknown> | null {
+    const partes = token.split('.');
+    if (partes.length !== 3 || partes.some((parte) => parte.length === 0)) {
+        return null;
+    }
+
+    try {
+        const base64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padding = '='.repeat((4 - (base64.length % 4)) % 4);
+        const jsonTexto = atob(`${base64}${padding}`);
+        const payload = JSON.parse(jsonTexto) as unknown;
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            return null;
+        }
+        return payload as Record<string, unknown>;
+    } catch {
+        return null;
+    }
+}
+
+export function esTokenJwtVigente(
+    token: string | null | undefined,
+    ahoraMs: number = Date.now()
+): boolean {
+    if (!token || typeof token !== 'string') {
+        return false;
+    }
+
+    const payload = decodificarPayloadJwt(token.trim());
+    if (!payload) {
+        return false;
+    }
+
+    const exp = payload.exp;
+    if (typeof exp !== 'number' || !Number.isFinite(exp)) {
+        return false;
+    }
+
+    return exp * 1000 > ahoraMs;
+}
+
+export function obtenerSesionValida(
+    ahoraMs: number = Date.now()
+): ISesionValida | null {
+    const token = obtenerTokenActual();
+    const usuario = obtenerUsuarioActual();
+
+    if (!token || !usuario || !esTokenJwtVigente(token, ahoraMs)) {
+        return null;
+    }
+
+    return { token, usuario };
+}
+
+export function evaluarAccesoRuta(
+    rolesPermitidos?: RolUsuario[],
+    ahoraMs: number = Date.now()
+): ResultadoAccesoRuta {
+    const sesion = obtenerSesionValida(ahoraMs);
+
+    if (!sesion) {
+        return {
+            permitido: false,
+            redirigirA: '/login',
+            limpiarSesion: true,
+        };
+    }
+
+    if (
+        rolesPermitidos &&
+        rolesPermitidos.length > 0 &&
+        !rolesPermitidos.includes(sesion.usuario.rol)
+    ) {
+        return {
+            permitido: false,
+            redirigirA: '/',
+            limpiarSesion: false,
+        };
+    }
+
+    return {
+        permitido: true,
+        sesion,
+    };
+}
+
 export function obtenerUsuarioActual(): IUsuarioSesion | null {
     if (typeof window === 'undefined' || !window.localStorage) {
         return null;
