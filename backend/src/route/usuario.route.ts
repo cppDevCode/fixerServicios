@@ -8,6 +8,8 @@ const controller = new UsuarioController();
 
 // Rutas de Autenticación
 router.post('/auth/login', verificarRecaptcha, controller.login);
+router.post('/auth/verificar-otp', controller.verificarOtp);
+router.post('/auth/reenviar-otp', controller.reenviarOtp);
 router.post('/auth/pregunta-secreta', controller.getPreguntaSecreta);
 router.post('/auth/recuperar-password', controller.recuperarPassword);
 router.post('/auth/cambiar-password', controller.cambiarPassword);

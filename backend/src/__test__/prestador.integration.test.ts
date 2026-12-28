@@ -1,11 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { crearApp } from './helpers/crearApp';
 import { crearDatosPrestador } from './fixtures/prestadores.fixtures';
+import { emailServiceSingleton } from '../service/email.service';
 
 const app = crearApp();
 
 describe('API Prestadores - Tests de Integración (/api/v1/prestadores)', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
     describe('GET /api/v1/prestadores', () => {
         it('retorna listado paginado por defecto con al menos 15 registros iniciales en total', async () => {
             const res = await request(app).get('/api/v1/prestadores').expect(200);
@@ -303,10 +307,44 @@ describe('API Prestadores - Tests de Integración (/api/v1/prestadores)', () => 
     });
 
     describe('Control de acceso por rol (ADMIN, PRESTADOR y USUARIO)', () => {
-        it('retorna prestadorId en login de rol PRESTADOR y permite editar únicamente sus propios datos', async () => {
-            const loginRes = await request(app)
+        it('retorna prestadorId en login con OTP de rol PRESTADOR y permite editar únicamente sus propios datos', async () => {
+            let codigoOtp = '';
+            const spyCorreo = vi
+                .spyOn(emailServiceSingleton, 'enviarCodigoOtp')
+                .mockImplementationOnce(async (datos) => {
+                    codigoOtp = datos.codigo;
+                    return {
+                        para: datos.destinatario,
+                        asunto: 'Código OTP',
+                        cuerpoTexto: datos.codigo,
+                        cuerpoHtml: datos.codigo,
+                        passwordTemporal: '',
+                        tipo: 'OTP_LOGIN',
+                        codigoOtp: datos.codigo,
+                        enviadoEn: new Date().toISOString(),
+                        modo: 'simulado',
+                    };
+                });
+
+            const pasoLogin = await request(app)
                 .post('/api/v1/auth/login')
                 .send({ email: 'carlos@example.com', password: '123456' })
+                .expect(200);
+
+            expect(pasoLogin.body.data).toEqual({
+                requiereOtp: true,
+                email: 'carlos@example.com',
+                proposito: 'LOGIN',
+            });
+            expect(spyCorreo).toHaveBeenCalledTimes(1);
+
+            const loginRes = await request(app)
+                .post('/api/v1/auth/verificar-otp')
+                .send({
+                    email: 'carlos@example.com',
+                    codigo: codigoOtp,
+                    proposito: 'LOGIN',
+                })
                 .expect(200);
 
             expect(loginRes.body.data.usuario).toMatchObject({

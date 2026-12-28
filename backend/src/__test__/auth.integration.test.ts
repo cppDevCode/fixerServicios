@@ -1,15 +1,66 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { Servidor } from '../core/Servidor';
 import { emailServiceSingleton } from '../service/email.service';
 
 const app = new Servidor().obtenerApp();
 
-describe('Auth API - Integración', () => {
-  it('POST /api/v1/auth/login debe devolver 200 con credenciales correctas', async () => {
-    const res = await request(app)
+const simularEnvioOtp = (alCapturar: (codigo: string) => void) =>
+  vi
+    .spyOn(emailServiceSingleton, 'enviarCodigoOtp')
+    .mockImplementationOnce(async (datos) => {
+      alCapturar(datos.codigo);
+      return {
+        para: datos.destinatario,
+        asunto: 'Código OTP',
+        cuerpoTexto: datos.codigo,
+        cuerpoHtml: datos.codigo,
+        passwordTemporal: '',
+        tipo: datos.proposito === 'REGISTRO' ? 'OTP_REGISTRO' : 'OTP_LOGIN',
+        codigoOtp: datos.codigo,
+        enviadoEn: new Date().toISOString(),
+        modo: 'simulado',
+      };
+    });
+
+const iniciarSesionConOtp = async (email: string, password: string) => {
+  let codigoCapturado = '';
+  const spyCorreo = simularEnvioOtp((codigo) => {
+    codigoCapturado = codigo;
+  });
+  spyCorreo.mockClear();
+
+  try {
+    const resLogin = await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'bruna@example.com', password: '123456' });
+      .send({ email, password })
+      .expect(200);
+
+    expect(resLogin.body.data).toEqual({
+      requiereOtp: true,
+      email,
+      proposito: 'LOGIN',
+    });
+    expect(resLogin.body.data).not.toHaveProperty('token');
+    expect(spyCorreo).toHaveBeenCalledTimes(1);
+    expect(codigoCapturado).toMatch(/^\d{6}$/);
+  } finally {
+    spyCorreo.mockRestore();
+  }
+
+  return request(app)
+    .post('/api/v1/auth/verificar-otp')
+    .send({ email, codigo: codigoCapturado, proposito: 'LOGIN' })
+    .expect(200);
+};
+
+describe('Auth API - Integración', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('POST /api/v1/auth/login solicita OTP sin emitir JWT y POST /api/v1/auth/verificar-otp devuelve token y usuario', async () => {
+    const res = await iniciarSesionConOtp('bruna@example.com', '123456');
 
     expect(res.status).toBe(200);
     expect(res.body).toHaveProperty('code', 200);
@@ -261,10 +312,7 @@ describe('Auth API - Integración', () => {
     expect(passwordTemporal.length).toBeGreaterThanOrEqual(12);
 
     // Login con la contraseña temporal -> exige cambio obligatorio (debeCambiarPassword: true)
-    const loginTemporal = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: emailPro, password: passwordTemporal })
-      .expect(200);
+    const loginTemporal = await iniciarSesionConOtp(emailPro, passwordTemporal);
 
     expect(loginTemporal.body.data.usuario.debeCambiarPassword).toBe(true);
     expect(loginTemporal.body.data.usuario.prestadorId).toBe(prestadorId);
@@ -318,10 +366,10 @@ describe('Auth API - Integración', () => {
       .expect(200);
 
     // Re-login con nueva clave -> debeCambiarPassword: false y ficha habilitada
-    const loginDefinitivo = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: emailPro, password: 'MiClaveDefinitiva#2026' })
-      .expect(200);
+    const loginDefinitivo = await iniciarSesionConOtp(
+      emailPro,
+      'MiClaveDefinitiva#2026'
+    );
     expect(loginDefinitivo.body.data.usuario.debeCambiarPassword).toBe(false);
 
     await request(app)
@@ -337,5 +385,126 @@ describe('Auth API - Integración', () => {
       .delete(`/api/v1/prestadores/${prestadorId}`)
       .set('x-usuario-rol', 'ADMIN')
       .expect(200);
+  });
+
+  it('POST /api/v1/auth/login devuelve 503 si falla el envío del correo OTP', async () => {
+    vi.spyOn(emailServiceSingleton, 'enviarCodigoOtp').mockRejectedValueOnce(
+      new Error('SMTP no disponible')
+    );
+
+    const res = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'bruna@example.com', password: '123456' })
+      .expect(503);
+
+    expect(res.body).toHaveProperty('code', 503);
+    expect(res.body.data).toBeNull();
+  });
+
+  it('POST /api/v1/auth/verificar-otp marca emailVerificado, responde 423 si está bloqueada y responde error genérico ante usuario inexistente o sin código', async () => {
+    const emailVerif = `otp.verif.${Date.now()}@example.com`;
+    const registro = await request(app)
+      .post('/api/v1/usuarios')
+      .send({
+        nombre: 'Sofía',
+        apellido: 'Otp',
+        email: emailVerif,
+        password: 'claveValida123',
+        preguntaSecreta: '¿Mascota?',
+        respuestaSecreta: 'Milo',
+        esPrestador: false,
+      })
+      .expect(201);
+
+    const usuarioId: number = registro.body.data.usuario.id;
+
+    // Usuario existente sin OTP pendiente y usuario inexistente -> mismo error genérico 401
+    const resSinCodigo = await request(app)
+      .post('/api/v1/auth/verificar-otp')
+      .send({ email: emailVerif, codigo: '123456', proposito: 'LOGIN' })
+      .expect(401);
+
+    const resInexistente = await request(app)
+      .post('/api/v1/auth/verificar-otp')
+      .send({
+        email: 'no.existe.otp@example.com',
+        codigo: '123456',
+        proposito: 'LOGIN',
+      })
+      .expect(401);
+
+    expect(resSinCodigo.body.msg).toBe(resInexistente.body.msg);
+
+    // Flujo completo login -> verificar-otp -> marca emailVerificado = true
+    await iniciarSesionConOtp(emailVerif, 'claveValida123');
+    const perfil = await request(app)
+      .get(`/api/v1/usuarios/${usuarioId}`)
+      .expect(200);
+    expect(perfil.body.data.emailVerificado).toBe(true);
+
+    // Bloquear la cuenta con 3 fallos de contraseña actual -> verificar-otp responde 423
+    for (let i = 0; i < 3; i++) {
+      await request(app)
+        .patch(`/api/v1/usuarios/${usuarioId}/password`)
+        .set('x-usuario-rol', 'USUARIO')
+        .set('x-usuario-id', String(usuarioId))
+        .send({
+          passwordActual: `erronea-${i}`,
+          nuevaPassword: 'otraPassword123',
+          confirmarPassword: 'otraPassword123',
+        });
+    }
+
+    await request(app)
+      .post('/api/v1/auth/verificar-otp')
+      .send({ email: emailVerif, codigo: '123456', proposito: 'LOGIN' })
+      .expect(423);
+  });
+
+  it('POST /api/v1/auth/reenviar-otp no inicia login sin contraseña, devuelve mensaje genérico sin código activo y aplica espera de 60s (429)', async () => {
+    const emailReenvio = `otp.reenvio.${Date.now()}@example.com`;
+    await request(app)
+      .post('/api/v1/usuarios')
+      .send({
+        nombre: 'Diego',
+        apellido: 'Reenvio',
+        email: emailReenvio,
+        password: 'claveValida123',
+        preguntaSecreta: '¿Ciudad?',
+        respuestaSecreta: 'Salta',
+        esPrestador: false,
+      })
+      .expect(201);
+
+    const spyCorreo = vi.spyOn(emailServiceSingleton, 'enviarCodigoOtp');
+
+    // Sin haber hecho login (sin OTP previo) -> 200 genérico y NO envía correo
+    const resSinPrevio = await request(app)
+      .post('/api/v1/auth/reenviar-otp')
+      .send({ email: emailReenvio, proposito: 'LOGIN' })
+      .expect(200);
+
+    // Usuario inexistente -> mismo mensaje genérico y NO envía correo
+    const resInexistente = await request(app)
+      .post('/api/v1/auth/reenviar-otp')
+      .send({ email: 'fantasma.otp@example.com', proposito: 'LOGIN' })
+      .expect(200);
+
+    expect(resSinPrevio.body.msg).toBe(resInexistente.body.msg);
+    expect(spyCorreo).not.toHaveBeenCalled();
+
+    // Tras login válido -> reenviar inmediatamente antes de 60s responde 429
+    await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: emailReenvio, password: 'claveValida123' })
+      .expect(200);
+
+    const res429 = await request(app)
+      .post('/api/v1/auth/reenviar-otp')
+      .send({ email: emailReenvio, proposito: 'LOGIN' })
+      .expect(429);
+
+    expect(res429.body.code).toBe(429);
+    expect(res429.body.data.segundosRestantes).toBeGreaterThan(0);
   });
 });

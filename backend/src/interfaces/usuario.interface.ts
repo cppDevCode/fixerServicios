@@ -15,6 +15,7 @@ export interface IUsuario {
     email: string;
     passwordHash: string;
     rol: RolUsuario;
+    emailVerificado?: boolean;
     prestadorId?: number;
     ubicacionId?: number;
     telefono?: ITelefono;

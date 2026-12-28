@@ -1,11 +1,12 @@
 import express from 'express';
 import request from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Servidor } from '../core/Servidor';
 import {
     autenticarJWT,
     autorizarRoles,
 } from '../middlewares/autorizacion.middleware';
+import { emailServiceSingleton } from '../service/email.service';
 import {
     ErrorAutenticacionJwt,
     extraerTokenBearer,
@@ -16,6 +17,10 @@ import {
 
 describe('JwtService y Middlewares RBAC (autenticarJWT / autorizarRoles)', () => {
     const jwtTest = new JwtService('secreto_unitario_fixer_2026_seguro', '2h');
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
 
     it('firma y verifica correctamente un JWT compacto conservando rol, prestadorId y debeCambiarPassword', () => {
         const token = jwtTest.firmarToken({
@@ -148,13 +153,56 @@ describe('JwtService y Middlewares RBAC (autenticarJWT / autorizarRoles)', () =>
         expect(resAdmin.body).toEqual({ ok: true, rol: 'ADMIN' });
     });
 
-    it('POST /api/v1/auth/login emite un JWT real verificable que gobierna el control de acceso por rol en la API', async () => {
+    it('POST /api/v1/auth/login + verificar-otp emite un JWT real verificable que gobierna el control de acceso por rol en la API', async () => {
         const app = new Servidor().obtenerApp();
 
-        const loginAdmin = await request(app)
-            .post('/api/v1/auth/login')
-            .send({ email: 'bruna@example.com', password: '123456' })
-            .expect(200);
+        const iniciarSesionConOtp = async (email: string, password: string) => {
+            let codigoCapturado = '';
+            const spyCorreo = vi
+                .spyOn(emailServiceSingleton, 'enviarCodigoOtp')
+                .mockImplementationOnce(async (datos) => {
+                    codigoCapturado = datos.codigo;
+                    return {
+                        para: datos.destinatario,
+                        asunto: 'Código OTP',
+                        cuerpoTexto: datos.codigo,
+                        cuerpoHtml: datos.codigo,
+                        passwordTemporal: '',
+                        tipo: 'OTP_LOGIN',
+                        codigoOtp: datos.codigo,
+                        enviadoEn: new Date().toISOString(),
+                        modo: 'simulado',
+                    };
+                });
+            spyCorreo.mockClear();
+
+            try {
+                const pasoLogin = await request(app)
+                    .post('/api/v1/auth/login')
+                    .send({ email, password })
+                    .expect(200);
+
+                expect(pasoLogin.body.data).toEqual({
+                    requiereOtp: true,
+                    email,
+                    proposito: 'LOGIN',
+                });
+                expect(spyCorreo).toHaveBeenCalledTimes(1);
+                expect(codigoCapturado).toMatch(/^\d{6}$/);
+            } finally {
+                spyCorreo.mockRestore();
+            }
+
+            return request(app)
+                .post('/api/v1/auth/verificar-otp')
+                .send({ email, codigo: codigoCapturado, proposito: 'LOGIN' })
+                .expect(200);
+        };
+
+        const loginAdmin = await iniciarSesionConOtp(
+            'bruna@example.com',
+            '123456'
+        );
 
         const tokenAdmin: string = loginAdmin.body.data.token;
         expect(tieneEstructuraJwtCompacto(tokenAdmin)).toBe(true);
@@ -171,10 +219,10 @@ describe('JwtService y Middlewares RBAC (autenticarJWT / autorizarRoles)', () =>
             .expect(200);
 
         // Login como USUARIO -> su Bearer JWT recibe 403 en administración de usuarios y alta de prestadores
-        const loginCliente = await request(app)
-            .post('/api/v1/auth/login')
-            .send({ email: 'berta@example.com', password: '123456' })
-            .expect(200);
+        const loginCliente = await iniciarSesionConOtp(
+            'berta@example.com',
+            '123456'
+        );
 
         const tokenCliente: string = loginCliente.body.data.token;
 

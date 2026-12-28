@@ -1,6 +1,7 @@
 import { randomInt } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import {
+    ITokenSeguridad,
     ITokenSeguridadRepository,
     TipoTokenSeguridad,
 } from '../interfaces/tokenSeguridad.interface';
@@ -65,6 +66,14 @@ export class OtpService {
     constructor(
         private readonly repo: ITokenSeguridadRepository = tokenSeguridadRepositorySingleton
     ) {}
+
+    public async obtenerUltimoToken(
+        usuarioId: number,
+        proposito: PropositoOtp
+    ): Promise<ITokenSeguridad | null> {
+        const tipo = traducirPropositoATipo(proposito);
+        return this.repo.findUltimoPorUsuarioYTipo(usuarioId, tipo);
+    }
 
     public async generar(
         usuarioId: number,

@@ -12,11 +12,23 @@ import {
     usuarioRepositorySingleton,
 } from '../repository/usuario.repository';
 import { PrestadorService } from './prestador.service';
+import { EmailService, emailServiceSingleton } from './email.service';
 import { jwtServiceSingleton } from './jwt.service';
+import {
+    OtpService,
+    otpServiceSingleton,
+    PropositoOtp,
+} from './otp.service';
 import { compararPassword, hashearPassword } from './password.service';
 
 export const MAX_INTENTOS_FALLIDOS_PASSWORD = 3;
 export const DURACION_BLOQUEO_MS = 30 * 60 * 1000; // 30 minutos
+export const VENTANA_REENVIO_OTP_MS = 30 * 60 * 1000; // 30 minutos
+export const ESPERA_MINIMA_REENVIO_OTP_MS = 60 * 1000; // 60 segundos
+
+const MENSAJE_OTP_GENERICO = 'Código de verificación inválido o expirado';
+const MENSAJE_REENVIO_GENERICO =
+    'Si existe una verificación pendiente, enviamos un nuevo código a tu correo';
 
 export class ErrorValidacionUsuario extends Error {
     public readonly statusCode = 400;
@@ -52,6 +64,29 @@ export class ErrorCuentaBloqueada extends Error {
     }
 }
 
+export class ErrorDemasiadosIntentosOtp extends Error {
+    public readonly statusCode = 429;
+
+    constructor(
+        message: string,
+        public readonly segundosRestantes: number
+    ) {
+        super(message);
+        this.name = 'ErrorDemasiadosIntentosOtp';
+    }
+}
+
+export class ErrorEnvioCorreoOtp extends Error {
+    public readonly statusCode = 503;
+
+    constructor(
+        message: string = 'No se pudo enviar el código de verificación por correo. Intentá nuevamente más tarde.'
+    ) {
+        super(message);
+        this.name = 'ErrorEnvioCorreoOtp';
+    }
+}
+
 const normalizarTexto = (texto: string): string => {
     return texto
         .toLowerCase()
@@ -62,7 +97,9 @@ const normalizarTexto = (texto: string): string => {
 export class UsuarioService {
     constructor(
         private readonly repo: UsuarioRepository = usuarioRepositorySingleton,
-        private readonly ubicacionRepo: UbicacionRepository = ubicacionRepositorySingleton
+        private readonly ubicacionRepo: UbicacionRepository = ubicacionRepositorySingleton,
+        private readonly otpService: OtpService = otpServiceSingleton,
+        private readonly emailService: EmailService = emailServiceSingleton
     ) {}
 
     private validarDatosRegistro(data: Omit<IUsuario, 'id' | 'createdAt'>) {
@@ -301,33 +338,7 @@ export class UsuarioService {
         return this.proyectarPublico(creado);
     }
 
-    async login(
-        email: string,
-        passwordPlana: string,
-        ahoraMs: number = Date.now()
-    ) {
-        const user = await this.repo.findByEmail(email);
-
-        if (!user) {
-            throw new Error('Credenciales inválidas');
-        }
-
-        const bloqueoExpirado = this.verificarBloqueoActivo(user, ahoraMs);
-        if (bloqueoExpirado) {
-            await this.repo.update(user.id, {
-                intentosFallidosPassword: 0,
-                bloqueadoHasta: undefined,
-            });
-        }
-
-        const passwordValida = await compararPassword(
-            passwordPlana,
-            user.passwordHash
-        );
-        if (!passwordValida) {
-            throw new Error('Credenciales inválidas');
-        }
-
+    private emitirSesionUsuario(user: IUsuario) {
         let prestadorId: number | null = user.prestadorId ?? null;
 
         if (user.rol === 'PRESTADOR' && !prestadorId) {
@@ -375,6 +386,174 @@ export class UsuarioService {
                 debeCambiarPassword,
             },
         };
+    }
+
+    async login(
+        email: string,
+        passwordPlana: string,
+        ahoraMs: number = Date.now()
+    ) {
+        const user = await this.repo.findByEmail(email);
+
+        if (!user) {
+            throw new Error('Credenciales inválidas');
+        }
+
+        const bloqueoExpirado = this.verificarBloqueoActivo(user, ahoraMs);
+        if (bloqueoExpirado) {
+            await this.repo.update(user.id, {
+                intentosFallidosPassword: 0,
+                bloqueadoHasta: undefined,
+            });
+        }
+
+        const passwordValida = await compararPassword(
+            passwordPlana,
+            user.passwordHash
+        );
+        if (!passwordValida) {
+            throw new Error('Credenciales inválidas');
+        }
+
+        const ahora = new Date(ahoraMs);
+        const { codigo } = await this.otpService.generar(
+            user.id,
+            'LOGIN',
+            ahora
+        );
+
+        try {
+            await this.emailService.enviarCodigoOtp({
+                destinatario: user.email,
+                nombre: user.nombre,
+                codigo,
+                proposito: 'LOGIN',
+                minutosValidez: 10,
+            });
+        } catch {
+            throw new ErrorEnvioCorreoOtp();
+        }
+
+        return {
+            requiereOtp: true,
+            email: user.email,
+            proposito: 'LOGIN' as const,
+        };
+    }
+
+    async verificarOtp(
+        email: string,
+        codigo: string,
+        proposito: PropositoOtp,
+        ahoraMs: number = Date.now()
+    ) {
+        const user = await this.repo.findByEmail(email);
+
+        if (!user) {
+            throw new ErrorCredencialesInvalidas(MENSAJE_OTP_GENERICO);
+        }
+
+        const bloqueoExpirado = this.verificarBloqueoActivo(user, ahoraMs);
+        if (bloqueoExpirado) {
+            await this.repo.update(user.id, {
+                intentosFallidosPassword: 0,
+                bloqueadoHasta: undefined,
+            });
+        }
+
+        const resultado = await this.otpService.verificar(
+            user.id,
+            proposito,
+            codigo,
+            new Date(ahoraMs)
+        );
+
+        if (!resultado.valido) {
+            if (resultado.motivo === 'NO_EXISTE') {
+                throw new ErrorCredencialesInvalidas(MENSAJE_OTP_GENERICO);
+            }
+
+            throw new ErrorCredencialesInvalidas(
+                resultado.mensaje,
+                resultado.intentosRestantes
+            );
+        }
+
+        await this.repo.update(user.id, { emailVerificado: true });
+
+        return this.emitirSesionUsuario(user);
+    }
+
+    async reenviarOtp(
+        email: string,
+        proposito: PropositoOtp,
+        ahoraMs: number = Date.now()
+    ): Promise<{ mensaje: string }> {
+        const user = await this.repo.findByEmail(email);
+
+        if (!user) {
+            return { mensaje: MENSAJE_REENVIO_GENERICO };
+        }
+
+        const bloqueoExpirado = this.verificarBloqueoActivo(user, ahoraMs);
+        if (bloqueoExpirado) {
+            await this.repo.update(user.id, {
+                intentosFallidosPassword: 0,
+                bloqueadoHasta: undefined,
+            });
+        }
+
+        const ultimoToken = await this.otpService.obtenerUltimoToken(
+            user.id,
+            proposito
+        );
+
+        if (!ultimoToken || ultimoToken.usadoEn !== null) {
+            return { mensaje: MENSAJE_REENVIO_GENERICO };
+        }
+
+        const transcurridoMs = ahoraMs - ultimoToken.createdAt.getTime();
+        if (transcurridoMs > VENTANA_REENVIO_OTP_MS) {
+            return { mensaje: MENSAJE_REENVIO_GENERICO };
+        }
+
+        if (transcurridoMs < ESPERA_MINIMA_REENVIO_OTP_MS) {
+            const segundosRestantes = Math.max(
+                1,
+                Math.ceil(
+                    (ESPERA_MINIMA_REENVIO_OTP_MS -
+                        Math.max(0, transcurridoMs)) /
+                        1000
+                )
+            );
+            throw new ErrorDemasiadosIntentosOtp(
+                `Debés esperar ${segundosRestantes} ${
+                    segundosRestantes === 1 ? 'segundo' : 'segundos'
+                } antes de solicitar un nuevo código.`,
+                segundosRestantes
+            );
+        }
+
+        const ahora = new Date(ahoraMs);
+        const { codigo } = await this.otpService.generar(
+            user.id,
+            proposito,
+            ahora
+        );
+
+        try {
+            await this.emailService.enviarCodigoOtp({
+                destinatario: user.email,
+                nombre: user.nombre,
+                codigo,
+                proposito,
+                minutosValidez: 10,
+            });
+        } catch {
+            throw new ErrorEnvioCorreoOtp();
+        }
+
+        return { mensaje: MENSAJE_REENVIO_GENERICO };
     }
 
     async cambiarPasswordAutenticado(
