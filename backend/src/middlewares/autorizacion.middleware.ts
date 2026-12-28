@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { esPersistenciaPostgresActiva, prisma } from '../config/database';
 import { RespuestaApi } from '../interfaces/respuestaApi.interface';
 import { RolUsuario } from '../interfaces/usuario.interface';
 import { usuarioRepositorySingleton } from '../repository/usuario.repository';
@@ -259,6 +260,36 @@ function resolverIdentidadTransicional(req: Request): IIdentidadResuelta {
     return { usuario: usuarioLegacy };
 }
 
+export function verificarPermisoAdminCategorias(
+    req: Request,
+    res: Response,
+    next: NextFunction
+): void {
+    let usuario: IUsuarioAutenticadoJwt | undefined;
+    try {
+        ({ usuario } = resolverIdentidadTransicional(req));
+    } catch (error: unknown) {
+        const mensaje =
+            error instanceof ErrorAutenticacionJwt
+                ? error.message
+                : 'Token de autenticación inválido';
+        responderNoAutenticado(res, mensaje);
+        return;
+    }
+
+    if (!usuario || usuario.rol === 'ADMIN') {
+        next();
+        return;
+    }
+
+    const respuesta: RespuestaApi<null> = {
+        codigo: 403,
+        msj: 'Acceso denegado: solo un usuario con rol ADMIN puede administrar categorías',
+        datos: null,
+    };
+    res.status(403).json(respuesta);
+}
+
 export function verificarPermisoCrearOEliminarPrestador(
     req: Request,
     res: Response,
@@ -298,7 +329,7 @@ export function verificarPermisoEditarPrestador(
     req: Request,
     res: Response,
     next: NextFunction
-): void {
+): void | Promise<void> {
     let usuario: IUsuarioAutenticadoJwt | undefined;
     try {
         ({ usuario } = resolverIdentidadTransicional(req));
@@ -334,6 +365,67 @@ export function verificarPermisoEditarPrestador(
             prestadorIdSesion > 0 &&
             prestadorIdSesion === prestadorIdObjetivo
         ) {
+            if (esPersistenciaPostgresActiva()) {
+                return (async () => {
+                    try {
+                        const cuenta = await prisma.usuario.findFirst({
+                            where: usuarioIdSesion
+                                ? { id: usuarioIdSesion }
+                                : { prestadorId: prestadorIdSesion },
+                        });
+
+                        if (
+                            cuenta?.bloqueadoHasta &&
+                            cuenta.bloqueadoHasta.getTime() > Date.now()
+                        ) {
+                            const minutosRestantes = Math.max(
+                                1,
+                                Math.ceil(
+                                    (cuenta.bloqueadoHasta.getTime() -
+                                        Date.now()) /
+                                        60000
+                                )
+                            );
+                            res.status(423).json({
+                                codigo: 423,
+                                msj: `Tu cuenta está bloqueada por intentos fallidos de contraseña. No podés editar tu ficha profesional durante los próximos ${minutosRestantes} ${
+                                    minutosRestantes === 1
+                                        ? 'minuto'
+                                        : 'minutos'
+                                }.`,
+                                datos: null,
+                            });
+                            return;
+                        }
+
+                        const requiereCambio = cuenta
+                            ? Boolean(cuenta.debeCambiarPassword)
+                            : Boolean(usuario.debeCambiarPassword);
+
+                        if (requiereCambio) {
+                            res.status(403).json({
+                                codigo: 403,
+                                msj: 'Debés cambiar tu contraseña temporal antes de editar tu ficha profesional',
+                                datos: null,
+                            });
+                            return;
+                        }
+
+                        if (
+                            req.body &&
+                            typeof req.body === 'object' &&
+                            'ratingPromedio' in req.body
+                        ) {
+                            delete (req.body as Record<string, unknown>)
+                                .ratingPromedio;
+                        }
+                        next();
+                    } catch (err) {
+                        next(err);
+                    }
+                })();
+            }
+
             const bloqueo = usuarioRepositorySingleton.obtenerBloqueoActivo(
                 usuarioIdSesion,
                 prestadorIdSesion

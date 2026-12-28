@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { ICategoria, IPrestador } from '../../interfaces/prestador.interface';
+import {
+    DEBOUNCE_BUSQUEDA_MS,
+    useDebounce,
+} from '../../hooks/useDebounce';
+import type {
+    ICategoria,
+    IPrestador,
+} from '../../interfaces/prestador.interface';
 import {
     CATEGORIAS_POR_DEFECTO,
     obtenerCategorias,
@@ -12,6 +19,7 @@ import { TarjetaCatalogoPrestador } from './TarjetaCatalogoPrestador';
 import './Prestadores.css';
 
 const TARJETAS_POR_PAGINA = 6;
+const RATING_MEJOR_CALIFICADOS = 4.8;
 
 type CriterioOrdenCatalogo =
     | 'ratingPromedio:desc'
@@ -34,9 +42,11 @@ export function CatalogoPrestadoresUsuario({
 }: CatalogoPrestadoresUsuarioProps) {
     const navigate = useNavigate();
 
-    const [prestadoresBase, setPrestadoresBase] = useState<IPrestador[]>(
-        prestadoresIniciales ?? []
-    );
+    const [prestadoresServidor, setPrestadoresServidor] = useState<
+        IPrestador[]
+    >(prestadoresIniciales ?? []);
+    const [prestadoresParaLocalidades, setPrestadoresParaLocalidades] =
+        useState<IPrestador[]>(prestadoresIniciales ?? []);
     const [categorias, setCategorias] = useState<ICategoria[]>(
         categoriasIniciales ?? CATEGORIAS_POR_DEFECTO
     );
@@ -49,9 +59,8 @@ export function CatalogoPrestadoresUsuario({
     const [busquedaInput, setBusquedaInput] = useState(
         () => parametrosUrl.get('search') ?? ''
     );
-    const [busquedaActiva, setBusquedaActiva] = useState(
-        () => parametrosUrl.get('search') ?? ''
-    );
+    const busquedaDebounced = useDebounce(busquedaInput, DEBOUNCE_BUSQUEDA_MS);
+
     const [rubroSeleccionado, setRubroSeleccionado] = useState(
         () => parametrosUrl.get('rubro') ?? ''
     );
@@ -65,6 +74,17 @@ export function CatalogoPrestadoresUsuario({
         useState<CriterioOrdenCatalogo>('ratingPromedio:desc');
     const [paginaActual, setPaginaActual] = useState(1);
 
+    const [totalServidor, setTotalServidor] = useState(
+        prestadoresIniciales?.length ?? 0
+    );
+    const [totalPaginasServidor, setTotalPaginasServidor] = useState(
+        prestadoresIniciales
+            ? Math.max(
+                  1,
+                  Math.ceil(prestadoresIniciales.length / TARJETAS_POR_PAGINA)
+              )
+            : 1
+    );
     const [cargando, setCargando] = useState(!prestadoresIniciales);
     const [error, setError] = useState<string | null>(null);
     const [contadorActualizacion, setContadorActualizacion] = useState(0);
@@ -90,6 +110,29 @@ export function CatalogoPrestadoresUsuario({
         };
     }, [categoriasIniciales]);
 
+    // Carga las localidades con profesionales activos para poblar el selector geográfico
+    useEffect(() => {
+        if (prestadoresIniciales) {
+            return;
+        }
+
+        let activo = true;
+        obtenerPrestadores({ page: 1, limit: 200 })
+            .then((respuesta) => {
+                if (activo) {
+                    setPrestadoresParaLocalidades(respuesta.datos);
+                }
+            })
+            .catch(() => {
+                // Conserva listado previo de localidades ante fallo transitorio
+            });
+
+        return () => {
+            activo = false;
+        };
+    }, [versionCatalogo, contadorActualizacion, prestadoresIniciales]);
+
+    // Ejecuta todas las búsquedas, filtros, ordenamientos y paginación en el Backend con debounce de 300ms
     useEffect(() => {
         if (prestadoresIniciales) {
             return;
@@ -101,20 +144,34 @@ export function CatalogoPrestadoresUsuario({
             'asc' | 'desc',
         ];
 
-        async function cargarProfesionales() {
+        async function cargarProfesionalesFiltrados() {
             setCargando(true);
             setError(null);
 
             try {
                 const respuesta = await obtenerPrestadores({
-                    page: 1,
-                    limit: 100,
+                    page: paginaActual,
+                    limit: TARJETAS_POR_PAGINA,
+                    rubro: rubroSeleccionado || undefined,
+                    localidad: localidadSeleccionada || undefined,
+                    search: busquedaDebounced.trim() || undefined,
+                    matriculado: soloMatriculados ? true : undefined,
+                    garantia: soloConGarantia ? true : undefined,
+                    ratingMin: soloMejorCalificados
+                        ? RATING_MEJOR_CALIFICADOS
+                        : undefined,
                     sortBy: campoOrden,
                     order: direccionOrden,
                 });
 
                 if (!activo) return;
-                setPrestadoresBase(respuesta.datos);
+                setPrestadoresServidor(respuesta.datos);
+                setTotalServidor(
+                    respuesta.meta?.total ?? respuesta.datos.length
+                );
+                setTotalPaginasServidor(
+                    Math.max(1, respuesta.meta?.totalPages ?? 1)
+                );
             } catch (err) {
                 if (!activo) return;
                 setError(
@@ -122,7 +179,9 @@ export function CatalogoPrestadoresUsuario({
                         ? err.message
                         : 'No se pudo cargar el catálogo de profesionales.'
                 );
-                setPrestadoresBase([]);
+                setPrestadoresServidor([]);
+                setTotalServidor(0);
+                setTotalPaginasServidor(1);
             } finally {
                 if (activo) {
                     setCargando(false);
@@ -130,12 +189,19 @@ export function CatalogoPrestadoresUsuario({
             }
         }
 
-        void cargarProfesionales();
+        void cargarProfesionalesFiltrados();
 
         return () => {
             activo = false;
         };
     }, [
+        paginaActual,
+        rubroSeleccionado,
+        localidadSeleccionada,
+        busquedaDebounced,
+        soloMatriculados,
+        soloConGarantia,
+        soloMejorCalificados,
         ordenSeleccionado,
         versionCatalogo,
         contadorActualizacion,
@@ -143,8 +209,11 @@ export function CatalogoPrestadoresUsuario({
     ]);
 
     const localidadesDisponibles = useMemo(
-        () => obtenerLocalidadesConProfesionales(prestadoresBase),
-        [prestadoresBase]
+        () =>
+            obtenerLocalidadesConProfesionales(
+                prestadoresIniciales ?? prestadoresParaLocalidades
+            ),
+        [prestadoresIniciales, prestadoresParaLocalidades]
     );
 
     const etiquetaLocalidadSeleccionada = useMemo(() => {
@@ -157,15 +226,20 @@ export function CatalogoPrestadoresUsuario({
         return encontrada ? encontrada.etiqueta : localidadSeleccionada;
     }, [localidadSeleccionada, localidadesDisponibles]);
 
-    const prestadoresFiltrados = useMemo(() => {
+    // Respaldo sincrónico exclusivamente cuando se inyectan prestadoresIniciales en pruebas SSR estáticas
+    const vistaEstaticaInyectada = useMemo(() => {
+        if (!prestadoresIniciales) {
+            return null;
+        }
+
         const [campoOrden, direccionOrden] = ordenSeleccionado.split(':') as [
             keyof IPrestador,
             'asc' | 'desc',
         ];
         const factor = direccionOrden === 'desc' ? -1 : 1;
-        const termino = busquedaActiva.trim().toLowerCase();
+        const termino = busquedaDebounced.trim().toLowerCase();
 
-        return prestadoresBase
+        const filtrados = prestadoresIniciales
             .filter((p) => {
                 const rubroNombre = obtenerNombreCategoria(p, categorias);
                 if (rubroSeleccionado) {
@@ -173,9 +247,7 @@ export function CatalogoPrestadoresUsuario({
                         String(p.categoriaId) === rubroSeleccionado ||
                         rubroNombre.toLowerCase() ===
                             rubroSeleccionado.toLowerCase();
-                    if (!coincideRubro) {
-                        return false;
-                    }
+                    if (!coincideRubro) return false;
                 }
                 if (
                     localidadSeleccionada &&
@@ -187,17 +259,14 @@ export function CatalogoPrestadoresUsuario({
                 if (termino) {
                     const texto =
                         `${p.nombre} ${p.apellido} ${rubroNombre} ${p.localidad ?? ''} ${p.acercaDe}`.toLowerCase();
-                    if (!texto.includes(termino)) {
-                        return false;
-                    }
+                    if (!texto.includes(termino)) return false;
                 }
-                if (soloMatriculados && !p.matricula) {
-                    return false;
-                }
-                if (soloConGarantia && !p.ofreceGarantia) {
-                    return false;
-                }
-                if (soloMejorCalificados && (p.ratingPromedio ?? 0) < 4.8) {
+                if (soloMatriculados && !p.matricula) return false;
+                if (soloConGarantia && !p.ofreceGarantia) return false;
+                if (
+                    soloMejorCalificados &&
+                    (p.ratingPromedio ?? 0) < RATING_MEJOR_CALIFICADOS
+                ) {
                     return false;
                 }
                 return true;
@@ -218,35 +287,50 @@ export function CatalogoPrestadoresUsuario({
                     }) * factor
                 );
             });
+
+        const total = filtrados.length;
+        const paginas = Math.max(1, Math.ceil(total / TARJETAS_POR_PAGINA));
+        const pagSegura = Math.min(paginaActual, paginas);
+        const inicio = (pagSegura - 1) * TARJETAS_POR_PAGINA;
+
+        return {
+            datosPagina: filtrados.slice(
+                inicio,
+                inicio + TARJETAS_POR_PAGINA
+            ),
+            total,
+            totalPaginas: paginas,
+            paginaSegura: pagSegura,
+        };
     }, [
-        prestadoresBase,
+        prestadoresIniciales,
         categorias,
         rubroSeleccionado,
         localidadSeleccionada,
-        busquedaActiva,
+        busquedaDebounced,
         soloMatriculados,
         soloConGarantia,
         soloMejorCalificados,
         ordenSeleccionado,
+        paginaActual,
     ]);
 
-    const totalProfesionales = prestadoresFiltrados.length;
-    const totalPaginas = Math.max(
-        1,
-        Math.ceil(totalProfesionales / TARJETAS_POR_PAGINA)
-    );
-    const paginaSegura = Math.min(paginaActual, totalPaginas);
-
-    const prestadoresPagina = useMemo(() => {
-        const inicio = (paginaSegura - 1) * TARJETAS_POR_PAGINA;
-        return prestadoresFiltrados.slice(inicio, inicio + TARJETAS_POR_PAGINA);
-    }, [prestadoresFiltrados, paginaSegura]);
+    const totalProfesionales = vistaEstaticaInyectada
+        ? vistaEstaticaInyectada.total
+        : totalServidor;
+    const totalPaginas = vistaEstaticaInyectada
+        ? vistaEstaticaInyectada.totalPaginas
+        : totalPaginasServidor;
+    const paginaSegura = vistaEstaticaInyectada
+        ? vistaEstaticaInyectada.paginaSegura
+        : Math.min(paginaActual, totalPaginas);
+    const prestadoresPagina = vistaEstaticaInyectada
+        ? vistaEstaticaInyectada.datosPagina
+        : prestadoresServidor;
 
     const etiquetaCriterio =
         rubroSeleccionado ||
-        (busquedaActiva.trim()
-            ? busquedaActiva.trim()
-            : 'Todos los rubros');
+        (busquedaInput.trim() ? busquedaInput.trim() : 'Todos los rubros');
 
     const irAlDetalle = (id: number) => {
         if (onSeleccionarPrestador) {
@@ -257,14 +341,12 @@ export function CatalogoPrestadoresUsuario({
     };
 
     const aplicarActualizacion = () => {
-        setBusquedaActiva(busquedaInput);
         setPaginaActual(1);
         setContadorActualizacion((n) => n + 1);
     };
 
     const limpiarFiltrosRapidos = () => {
         setBusquedaInput('');
-        setBusquedaActiva('');
         setRubroSeleccionado('');
         setLocalidadSeleccionada('');
         setSoloMatriculados(false);
@@ -324,7 +406,6 @@ export function CatalogoPrestadoresUsuario({
                                 value={busquedaInput}
                                 onChange={(e) => {
                                     setBusquedaInput(e.target.value);
-                                    setBusquedaActiva(e.target.value);
                                     setPaginaActual(1);
                                 }}
                             />
