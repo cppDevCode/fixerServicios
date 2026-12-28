@@ -404,17 +404,6 @@ describe('UsuarioService - Validaciones Unitarias', () => {
                 respuestaSecreta: 'Córdoba',
             });
             expect(res.mensaje).toContain('pregunta secreta');
-
-            const pregunta = await service.obtenerPreguntaSecreta(
-                'nicolas.onboarding@example.com'
-            );
-            expect(pregunta.preguntaSecreta).toBe('¿Ciudad de nacimiento?');
-
-            const rec = await service.recuperarPassword(
-                'nicolas.onboarding@example.com',
-                'Córdoba'
-            );
-            expect(rec.mensaje).toBe('Contraseña restablecida exitosamente');
         });
     });
 

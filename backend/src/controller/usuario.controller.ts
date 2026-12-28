@@ -450,27 +450,6 @@ export class UsuarioController {
         }
     };
 
-    getPreguntaSecreta = async (
-        req: Request,
-        res: Response,
-        next: NextFunction
-    ) => {
-        try {
-            const { email } = req.body ?? {};
-            const result = await this.service.obtenerPreguntaSecreta(email);
-            res
-                .status(200)
-                .json({ code: 200, msg: 'Pregunta obtenida', data: result });
-        } catch (error: unknown) {
-            if (error instanceof Error && error.message === 'Usuario no encontrado') {
-                return res
-                    .status(404)
-                    .json({ code: 404, msg: error.message, data: null });
-            }
-            next(error);
-        }
-    };
-
     recuperarPassword = async (
         req: Request,
         res: Response,

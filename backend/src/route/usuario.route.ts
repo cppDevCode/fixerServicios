@@ -10,7 +10,6 @@ const controller = new UsuarioController();
 router.post('/auth/login', verificarRecaptcha, controller.login);
 router.post('/auth/verificar-otp', controller.verificarOtp);
 router.post('/auth/reenviar-otp', controller.reenviarOtp);
-router.post('/auth/pregunta-secreta', controller.getPreguntaSecreta);
 router.post('/auth/recuperar-password', controller.recuperarPassword);
 router.post('/auth/restablecer-password', controller.restablecerPassword);
 // Rutas de Usuarios 

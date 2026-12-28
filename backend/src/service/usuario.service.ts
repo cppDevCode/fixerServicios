@@ -734,12 +734,6 @@ export class UsuarioService {
         };
     }
 
-    async obtenerPreguntaSecreta(email: string) {
-        const user = await this.repo.findByEmail(email);
-        if (!user) throw new Error('Usuario no encontrado');
-        return { id: user.id, preguntaSecreta: user.preguntaSecreta };
-    }
-
     async solicitarRecuperacionPassword(
         email: string,
         ahoraMs: number = Date.now()
@@ -860,17 +854,6 @@ export class UsuarioService {
             registro.id,
             new Date(ahoraMs)
         );
-
-        return { mensaje: 'Contraseña restablecida exitosamente' };
-    }
-
-    async recuperarPassword(email: string, respuestaPlana: string) {
-        const user = await this.repo.findByEmail(email);
-        if (!user) throw new Error('Usuario no encontrado');
-
-        if (user.respuestaSecretaHash !== respuestaPlana) {
-            throw new Error('Respuesta secreta incorrecta');
-        }
 
         return { mensaje: 'Contraseña restablecida exitosamente' };
     }
