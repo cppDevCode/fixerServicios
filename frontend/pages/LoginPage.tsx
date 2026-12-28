@@ -7,8 +7,7 @@ import {
   PropositoOtp,
   VerificacionOtpForm,
 } from '../components/auth/VerificacionOtpForm';
-import { guardarSesionUsuario } from '../services/sesion.service';
-import { obtenerPrestadores } from '../services/prestador.service';
+import { completarInicioSesion } from '../services/autenticacion.service';
 import './Auth.css';
 
 export const LoginPage = () => {
@@ -28,52 +27,8 @@ export const LoginPage = () => {
   const API_URL = '/api/v1';
 
   const completarSesionExitosa = async (datos: IResultadoVerificacionOtp) => {
-    const usuario = datos.usuario;
-
-    if (usuario.rol === 'PRESTADOR') {
-      let idPrestador = Number(usuario.prestadorId);
-
-      if (!Number.isInteger(idPrestador) || idPrestador <= 0) {
-        try {
-          const respuestaPrestadores = await obtenerPrestadores({
-            limit: 100,
-            search: `${usuario.nombre} ${usuario.apellido ?? ''}`.trim(),
-          });
-
-          const prestadorEncontrado = respuestaPrestadores.datos.find(
-            (p) =>
-              p.nombre.toLowerCase().trim() ===
-                String(usuario.nombre ?? '').toLowerCase().trim() &&
-              p.apellido.toLowerCase().trim() ===
-                String(usuario.apellido ?? '').toLowerCase().trim()
-          );
-
-          if (prestadorEncontrado) {
-            idPrestador = prestadorEncontrado.id;
-          }
-        } catch {
-          // Mantiene respaldo de prestadorId
-        }
-      }
-
-      if (!Number.isInteger(idPrestador) || idPrestador <= 0) {
-        idPrestador = Number(localStorage.getItem('prestadorId')) || 1;
-      }
-
-      const usuarioConFicha = {
-        ...usuario,
-        prestadorId: idPrestador,
-      };
-
-      guardarSesionUsuario(datos.token, usuarioConFicha);
-      navigate(`/prestadores/${idPrestador}`);
-    } else if (usuario.rol === 'ADMIN') {
-      guardarSesionUsuario(datos.token, usuario);
-      navigate('/prestadores');
-    } else {
-      guardarSesionUsuario(datos.token, usuario);
-      navigate('/');
-    }
+    const rutaDestino = await completarInicioSesion(datos.token, datos.usuario);
+    navigate(rutaDestino);
   };
 
   const manejarVolverDeOtp = () => {

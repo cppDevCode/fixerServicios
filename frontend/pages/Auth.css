@@ -432,6 +432,17 @@
   color: var(--color-text-secondary);
 }
 
+.warning-message {
+  background-color: #fffbeb;
+  color: #b45309;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  margin-bottom: 0.25rem;
+  font-size: 0.85rem;
+  text-align: center;
+  border: 1px solid #fcd34d;
+}
+
 .registro-pie-recaptcha {
   display: flex;
   align-items: center;

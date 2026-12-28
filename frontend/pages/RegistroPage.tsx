@@ -3,6 +3,11 @@ import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 import { CasillaRecaptcha } from '../components/auth/CasillaRecaptcha';
+import {
+  IResultadoVerificacionOtp,
+  VerificacionOtpForm,
+} from '../components/auth/VerificacionOtpForm';
+import { completarInicioSesion } from '../services/autenticacion.service';
 import './Auth.css';
 
 export const RegistroPage = () => {
@@ -25,8 +30,17 @@ export const RegistroPage = () => {
   const [success, setSuccess] = useState<string | null>(null);
   const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
   const [reinicioRecaptcha, setReinicioRecaptcha] = useState(0);
+  const [otpPendiente, setOtpPendiente] = useState<{
+    email: string;
+    correoEnviado: boolean;
+  } | null>(null);
 
   const API_URL = '/api/v1';
+
+  const completarSesionExitosa = async (datos: IResultadoVerificacionOtp) => {
+    const rutaDestino = await completarInicioSesion(datos.token, datos.usuario);
+    navigate(rutaDestino);
+  };
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
@@ -59,13 +73,20 @@ export const RegistroPage = () => {
       const result = await response.json();
 
       if (result.code === 201) {
-        if (result.data.prestador) {
+        if (result.data?.prestador) {
           localStorage.setItem('prestadorId', result.data.prestador.id.toString());
         }
-        
-        setSuccess('¡Registro exitoso! Redirigiendo al inicio de sesión...');
-        
-        setTimeout(() => navigate('/login'), 2000);
+
+        if (result.data?.requiereOtp) {
+          setOtpPendiente({
+            email: result.data.usuario?.email || formData.email,
+            correoEnviado: result.data.correoEnviado !== false,
+          });
+        } else {
+          setSuccess('¡Registro exitoso! Redirigiendo al inicio de sesión...');
+
+          setTimeout(() => navigate('/login'), 2000);
+        }
       } else {
         setError(result.msg || 'Error al registrar');
         setRecaptchaToken(null);
@@ -85,17 +106,40 @@ export const RegistroPage = () => {
       <div className="registro-wrapper">
         <div className="registro-formulario">
           <div className="auth-header">
-            <h2 className="registro-titulo">Creá tu cuenta en Fixer</h2>
+            <h2 className="registro-titulo">
+              {otpPendiente ? 'Verificá tu correo' : 'Creá tu cuenta en Fixer'}
+            </h2>
 
             <p className="auth-subtitle">
-              Unite a la comunidad que más resuelve problemas del hogar.
+              {otpPendiente
+                ? 'Ingresá el código de verificación para activar tu cuenta.'
+                : 'Unite a la comunidad que más resuelve problemas del hogar.'}
             </p>
           </div>
 
-          {error && <div className="error-message">{error}</div>}
-          {success && <div className="success-message">{success}</div>}
+          {otpPendiente ? (
+            <>
+              {!otpPendiente.correoEnviado && (
+                <div className="warning-message" role="alert">
+                  Tu cuenta se creó correctamente, pero no se pudo enviar el
+                  código por correo. Podés usar «Reenviar código» para
+                  solicitarlo nuevamente.
+                </div>
+              )}
 
-          <form onSubmit={handleRegistro} className="auth-form">
+              <VerificacionOtpForm
+                email={otpPendiente.email}
+                proposito="REGISTRO"
+                onExito={completarSesionExitosa}
+                onVolver={() => navigate('/login')}
+              />
+            </>
+          ) : (
+            <>
+              {error && <div className="error-message">{error}</div>}
+              {success && <div className="success-message">{success}</div>}
+
+              <form onSubmit={handleRegistro} className="auth-form">
             <div className="prestador-opciones-fila">
               <div className="checkbox-prestador">
                 <input
@@ -277,7 +321,9 @@ export const RegistroPage = () => {
                 </Link>
               </div>
             </div>
-          </form>
+              </form>
+            </>
+          )}
         </div>
 
         <div className="registro-imagen">
