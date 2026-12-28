@@ -34,7 +34,8 @@ export const Layout = () => {
         !requiereCambioPassword &&
         (location.pathname === '/login' ||
             location.pathname === '/registro' ||
-            location.pathname === '/recuperar-password');
+            location.pathname === '/recuperar-password' ||
+            location.pathname === '/restablecer-password');
 
     return (
         <div

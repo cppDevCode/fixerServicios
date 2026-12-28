@@ -516,30 +516,4 @@ export class UsuarioController {
             next(error);
         }
     };
-
-    cambiarPassword = async (
-        req: Request,
-        res: Response,
-        next: NextFunction
-    ) => {
-        try {
-            const { email, nuevaPassword } = req.body ?? {};
-            if (!email || !nuevaPassword) {
-                return res
-                    .status(400)
-                    .json({ code: 400, msg: 'Faltan datos obligatorios', data: null });
-            }
-
-            const user = await this.service.obtenerPreguntaSecreta(email);
-            await this.service.establecerPassword(user.id, nuevaPassword);
-
-            res.status(200).json({
-                code: 200,
-                msg: 'Contraseña actualizada exitosamente',
-                data: null,
-            });
-        } catch (error: unknown) {
-            next(error);
-        }
-    };
 }

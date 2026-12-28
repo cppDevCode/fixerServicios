@@ -2,7 +2,8 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { Layout } from '../components/layout/Layout';
 import { LoginPage } from '../pages/LoginPage';
 import { RegistroPage } from './../pages/RegistroPage';
-import { RecuperarPasswordPage } from './../pages/RecuperarPasswordPage'; 
+import { RecuperarPasswordPage } from './../pages/RecuperarPasswordPage';
+import { RestablecerPasswordPage } from '../pages/RestablecerPasswordPage';
 import { UsuariosPage } from '../pages/UsuariosPage';
 import { UsuarioDetallePage } from '../pages/UsuarioDetallePage';
 import { HomePage } from '../pages/HomePage';
@@ -21,6 +22,7 @@ function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/registro" element={<RegistroPage />} />
           <Route path="/recuperar-password" element={<RecuperarPasswordPage />} />
+          <Route path="/restablecer-password" element={<RestablecerPasswordPage />} />
           <Route path="/" element={<HomePage />} />
           <Route path="/prestadores" element={<PrestadoresPage />} />
           <Route path="/prestadores/catalogo" element={<PrestadoresPage vistaInicial="catalogo" />} />

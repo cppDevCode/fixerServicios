@@ -734,25 +734,6 @@ export class UsuarioService {
         };
     }
 
-    async establecerPassword(id: number, nuevaPlana: string): Promise<void> {
-        if (!nuevaPlana || nuevaPlana.length < 6) {
-            throw new ErrorValidacionUsuario(
-                'La contraseña debe tener al menos 6 caracteres'
-            );
-        }
-
-        const actual = await this.repo.findById(id);
-        if (!actual) {
-            throw new Error('Usuario no encontrado');
-        }
-
-        const passwordHash = await hashearPassword(nuevaPlana);
-        const actualizado = await this.repo.update(id, { passwordHash });
-        if (!actualizado) {
-            throw new Error('Usuario no encontrado');
-        }
-    }
-
     async obtenerPreguntaSecreta(email: string) {
         const user = await this.repo.findByEmail(email);
         if (!user) throw new Error('Usuario no encontrado');
