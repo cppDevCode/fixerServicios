@@ -334,8 +334,47 @@ export class UsuarioService {
         const creado = await this.repo.create({
             ...data,
             passwordHash,
+            emailVerificado: false,
         });
         return this.proyectarPublico(creado);
+    }
+
+    async registrarUsuarioConOtp(
+        data: Omit<IUsuario, 'id' | 'createdAt'>,
+        ahoraMs: number = Date.now()
+    ): Promise<{
+        usuario: IUsuarioPublico;
+        requiereOtp: true;
+        proposito: 'REGISTRO';
+        correoEnviado: boolean;
+    }> {
+        const usuario = await this.crearUsuario(data);
+        const ahora = new Date(ahoraMs);
+        const { codigo } = await this.otpService.generar(
+            usuario.id,
+            'REGISTRO',
+            ahora
+        );
+
+        let correoEnviado = true;
+        try {
+            await this.emailService.enviarCodigoOtp({
+                destinatario: usuario.email,
+                nombre: usuario.nombre,
+                codigo,
+                proposito: 'REGISTRO',
+                minutosValidez: 10,
+            });
+        } catch {
+            correoEnviado = false;
+        }
+
+        return {
+            usuario,
+            requiereOtp: true,
+            proposito: 'REGISTRO',
+            correoEnviado,
+        };
     }
 
     private emitirSesionUsuario(user: IUsuario) {

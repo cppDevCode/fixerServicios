@@ -584,4 +584,140 @@ describe('UsuarioService - Validaciones Unitarias', () => {
             expect(spyCorreo).toHaveBeenCalledTimes(2);
         });
     });
+
+    describe('Registro con OTP (registrarUsuarioConOtp y verificarOtp REGISTRO)', () => {
+        it('crea el usuario con emailVerificado en false, envía OTP REGISTRO y permite verificarlo con verificarOtp', async () => {
+            const { repo, service, emailService } = crearContextoAislado();
+            const t0 = new Date('2026-12-28T13:00:00.000Z').getTime();
+
+            let codigoCapturado = '';
+            const spyCorreo = vi
+                .spyOn(emailService, 'enviarCodigoOtp')
+                .mockImplementationOnce(async (datos) => {
+                    codigoCapturado = datos.codigo;
+                    return {
+                        para: datos.destinatario,
+                        asunto: 'Código OTP',
+                        cuerpoTexto: datos.codigo,
+                        cuerpoHtml: datos.codigo,
+                        passwordTemporal: '',
+                        tipo: 'OTP_REGISTRO',
+                        codigoOtp: datos.codigo,
+                        enviadoEn: new Date().toISOString(),
+                        modo: 'simulado',
+                    };
+                });
+            spyCorreo.mockClear();
+
+            let resultadoRegistro;
+            try {
+                resultadoRegistro = await service.registrarUsuarioConOtp(
+                    datosBase,
+                    t0
+                );
+                expect(spyCorreo).toHaveBeenCalledTimes(1);
+                expect(spyCorreo).toHaveBeenCalledWith(
+                    expect.objectContaining({
+                        destinatario: datosBase.email,
+                        proposito: 'REGISTRO',
+                    })
+                );
+            } finally {
+                spyCorreo.mockRestore();
+            }
+
+            expect(resultadoRegistro.requiereOtp).toBe(true);
+            expect(resultadoRegistro.proposito).toBe('REGISTRO');
+            expect(resultadoRegistro.correoEnviado).toBe(true);
+            expect(resultadoRegistro.usuario.emailVerificado).toBe(false);
+
+            const antesVerificar = await repo.findById(
+                resultadoRegistro.usuario.id
+            );
+            expect(antesVerificar?.emailVerificado).toBe(false);
+
+            const sesion = await service.verificarOtp(
+                datosBase.email,
+                codigoCapturado,
+                'REGISTRO',
+                t0 + 5000
+            );
+
+            expect(sesion.token).toBeTruthy();
+            expect(sesion.usuario.id).toBe(resultadoRegistro.usuario.id);
+
+            const despuesVerificar = await repo.findById(
+                resultadoRegistro.usuario.id
+            );
+            expect(despuesVerificar?.emailVerificado).toBe(true);
+        });
+
+        it('si falla el envío de correo conserva el usuario creado con emailVerificado false, devuelve correoEnviado false y permite reenviar OTP REGISTRO tras 60s', async () => {
+            const { repo, service, emailService } = crearContextoAislado();
+            const t0 = new Date('2026-12-28T13:00:00.000Z').getTime();
+
+            const spyFallo = vi
+                .spyOn(emailService, 'enviarCodigoOtp')
+                .mockRejectedValueOnce(new Error('SMTP no disponible'));
+            spyFallo.mockClear();
+
+            let resultadoRegistro;
+            try {
+                resultadoRegistro = await service.registrarUsuarioConOtp(
+                    datosBase,
+                    t0
+                );
+                expect(spyFallo).toHaveBeenCalledTimes(1);
+            } finally {
+                spyFallo.mockRestore();
+            }
+
+            expect(resultadoRegistro.correoEnviado).toBe(false);
+            expect(resultadoRegistro.requiereOtp).toBe(true);
+            expect(resultadoRegistro.proposito).toBe('REGISTRO');
+            expect(resultadoRegistro.usuario.emailVerificado).toBe(false);
+
+            const guardado = await repo.findById(resultadoRegistro.usuario.id);
+            expect(guardado?.email).toBe(datosBase.email);
+            expect(guardado?.emailVerificado).toBe(false);
+
+            let codigoReenviado = '';
+            const spyReenvio = vi
+                .spyOn(emailService, 'enviarCodigoOtp')
+                .mockImplementationOnce(async (datos) => {
+                    codigoReenviado = datos.codigo;
+                    return {
+                        para: datos.destinatario,
+                        asunto: 'Código OTP',
+                        cuerpoTexto: datos.codigo,
+                        cuerpoHtml: datos.codigo,
+                        passwordTemporal: '',
+                        tipo: 'OTP_REGISTRO',
+                        codigoOtp: datos.codigo,
+                        enviadoEn: new Date().toISOString(),
+                        modo: 'simulado',
+                    };
+                });
+            spyReenvio.mockClear();
+
+            try {
+                await service.reenviarOtp(
+                    datosBase.email,
+                    'REGISTRO',
+                    t0 + ESPERA_MINIMA_REENVIO_OTP_MS + 1000
+                );
+                expect(spyReenvio).toHaveBeenCalledTimes(1);
+            } finally {
+                spyReenvio.mockRestore();
+            }
+
+            const sesion = await service.verificarOtp(
+                datosBase.email,
+                codigoReenviado,
+                'REGISTRO',
+                t0 + ESPERA_MINIMA_REENVIO_OTP_MS + 5000
+            );
+            expect(sesion.usuario.id).toBe(resultadoRegistro.usuario.id);
+        });
+    });
 });

@@ -151,8 +151,13 @@ export class UsuarioController {
                 }
             }
 
-            // 2. Creación del usuario base vinculado a su prestadorId
-            const nuevoUsuario = await this.service.crearUsuario({
+            // 2. Creación del usuario base vinculado a su prestadorId y envío de OTP de registro
+            const {
+                usuario: nuevoUsuario,
+                requiereOtp,
+                proposito,
+                correoEnviado,
+            } = await this.service.registrarUsuarioConOtp({
                 nombre,
                 apellido,
                 email,
@@ -170,6 +175,9 @@ export class UsuarioController {
                 data: {
                     usuario: nuevoUsuario,
                     prestador: prestadorCreado,
+                    requiereOtp,
+                    proposito,
+                    correoEnviado,
                 },
             });
         } catch (error: unknown) {

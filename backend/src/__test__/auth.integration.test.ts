@@ -507,4 +507,181 @@ describe('Auth API - Integración', () => {
     expect(res429.body.code).toBe(429);
     expect(res429.body.data.segundosRestantes).toBeGreaterThan(0);
   });
+
+  it('POST /api/v1/usuarios crea Usuario con emailVerificado false, envía OTP REGISTRO y verificar-otp REGISTRO emite JWT y verifica el correo', async () => {
+    const emailRegistro = `registro.otp.usuario.${Date.now()}@example.com`;
+    let codigoRegistro = '';
+    const spyCorreo = simularEnvioOtp((codigo) => {
+      codigoRegistro = codigo;
+    });
+    spyCorreo.mockClear();
+
+    let registro;
+    try {
+      registro = await request(app)
+        .post('/api/v1/usuarios')
+        .send({
+          nombre: 'Lucía',
+          apellido: 'Registro',
+          email: emailRegistro,
+          password: 'claveValida123',
+          preguntaSecreta: '¿Mascota?',
+          respuestaSecreta: 'Toby',
+          esPrestador: false,
+        })
+        .expect(201);
+
+      expect(spyCorreo).toHaveBeenCalledTimes(1);
+      expect(spyCorreo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          destinatario: emailRegistro,
+          proposito: 'REGISTRO',
+        })
+      );
+    } finally {
+      spyCorreo.mockRestore();
+    }
+
+    expect(registro.body.code).toBe(201);
+    expect(registro.body.data).toMatchObject({
+      prestador: null,
+      requiereOtp: true,
+      proposito: 'REGISTRO',
+      correoEnviado: true,
+    });
+    expect(registro.body.data.usuario.emailVerificado).toBe(false);
+    expect(codigoRegistro).toMatch(/^\d{6}$/);
+
+    const usuarioId: number = registro.body.data.usuario.id;
+
+    const verif = await request(app)
+      .post('/api/v1/auth/verificar-otp')
+      .send({
+        email: emailRegistro,
+        codigo: codigoRegistro,
+        proposito: 'REGISTRO',
+      })
+      .expect(200);
+
+    expect(verif.body.data).toHaveProperty('token');
+    expect(verif.body.data.usuario).toMatchObject({
+      id: usuarioId,
+      email: emailRegistro,
+      rol: 'USUARIO',
+    });
+
+    const perfil = await request(app)
+      .get(`/api/v1/usuarios/${usuarioId}`)
+      .expect(200);
+    expect(perfil.body.data.emailVerificado).toBe(true);
+  });
+
+  it('POST /api/v1/usuarios crea Prestador con emailVerificado false y permite verificar su cuenta con OTP REGISTRO', async () => {
+    const emailPrestador = `registro.otp.prestador.${Date.now()}@example.com`;
+    let codigoRegistro = '';
+    const spyCorreo = simularEnvioOtp((codigo) => {
+      codigoRegistro = codigo;
+    });
+    spyCorreo.mockClear();
+
+    let registro;
+    try {
+      registro = await request(app)
+        .post('/api/v1/usuarios')
+        .send({
+          nombre: 'Federico',
+          apellido: 'Oficio',
+          email: emailPrestador,
+          password: 'claveValida123',
+          preguntaSecreta: '¿Ciudad?',
+          respuestaSecreta: 'Mendoza',
+          esPrestador: true,
+          especialidad: 'Plomería',
+        })
+        .expect(201);
+
+      expect(spyCorreo).toHaveBeenCalledTimes(1);
+      expect(spyCorreo).toHaveBeenCalledWith(
+        expect.objectContaining({
+          destinatario: emailPrestador,
+          proposito: 'REGISTRO',
+        })
+      );
+    } finally {
+      spyCorreo.mockRestore();
+    }
+
+    expect(registro.body.data.usuario.rol).toBe('PRESTADOR');
+    expect(registro.body.data.usuario.emailVerificado).toBe(false);
+    expect(registro.body.data.prestador).toBeTruthy();
+    expect(registro.body.data.requiereOtp).toBe(true);
+    expect(registro.body.data.proposito).toBe('REGISTRO');
+    expect(registro.body.data.correoEnviado).toBe(true);
+
+    const prestadorId: number = registro.body.data.prestador.id;
+
+    const verif = await request(app)
+      .post('/api/v1/auth/verificar-otp')
+      .send({
+        email: emailPrestador,
+        codigo: codigoRegistro,
+        proposito: 'REGISTRO',
+      })
+      .expect(200);
+
+    expect(verif.body.data).toHaveProperty('token');
+    expect(verif.body.data.usuario).toMatchObject({
+      email: emailPrestador,
+      rol: 'PRESTADOR',
+      prestadorId,
+    });
+
+    await request(app)
+      .delete(`/api/v1/prestadores/${prestadorId}`)
+      .set('x-usuario-rol', 'ADMIN')
+      .expect(200);
+  });
+
+  it('POST /api/v1/usuarios no pierde el alta si falla el envío de correo y responde 201 con correoEnviado false', async () => {
+    const emailFallo = `registro.otp.fallo.${Date.now()}@example.com`;
+    const spyCorreo = vi
+      .spyOn(emailServiceSingleton, 'enviarCodigoOtp')
+      .mockRejectedValueOnce(new Error('SMTP caído'));
+    spyCorreo.mockClear();
+
+    let registro;
+    try {
+      registro = await request(app)
+        .post('/api/v1/usuarios')
+        .send({
+          nombre: 'Camila',
+          apellido: 'SinCorreo',
+          email: emailFallo,
+          password: 'claveValida123',
+          preguntaSecreta: '¿Mascota?',
+          respuestaSecreta: 'Luna',
+          esPrestador: false,
+        })
+        .expect(201);
+
+      expect(spyCorreo).toHaveBeenCalledTimes(1);
+    } finally {
+      spyCorreo.mockRestore();
+    }
+
+    expect(registro.body.data).toMatchObject({
+      prestador: null,
+      requiereOtp: true,
+      proposito: 'REGISTRO',
+      correoEnviado: false,
+    });
+    expect(registro.body.data.usuario.emailVerificado).toBe(false);
+
+    const usuarioId: number = registro.body.data.usuario.id;
+    const perfil = await request(app)
+      .get(`/api/v1/usuarios/${usuarioId}`)
+      .expect(200);
+    expect(perfil.body.data.email).toBe(emailFallo);
+    expect(perfil.body.data.emailVerificado).toBe(false);
+  });
 });
