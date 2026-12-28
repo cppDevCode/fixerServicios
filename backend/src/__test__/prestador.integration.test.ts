@@ -3,6 +3,7 @@ import request from 'supertest';
 import { crearApp } from './helpers/crearApp';
 import { crearDatosPrestador } from './fixtures/prestadores.fixtures';
 import { emailServiceSingleton } from '../service/email.service';
+import { jwtServiceSingleton } from '../service/jwt.service';
 
 const app = crearApp();
 
@@ -387,6 +388,17 @@ describe('API Prestadores - Tests de Integración (/api/v1/prestadores)', () => 
         });
 
         it('impide que el rol USUARIO modifique prestadores o administre el padrón de usuarios, habilitando todo al rol ADMIN', async () => {
+            const tokenUsuario = jwtServiceSingleton.firmarToken({
+                id: 3,
+                email: 'berta@example.com',
+                rol: 'USUARIO',
+            });
+            const tokenAdmin = jwtServiceSingleton.firmarToken({
+                id: 1,
+                email: 'bruna@example.com',
+                rol: 'ADMIN',
+            });
+
             await request(app)
                 .put('/api/v1/prestadores/1')
                 .set('x-usuario-rol', 'USUARIO')
@@ -395,12 +407,12 @@ describe('API Prestadores - Tests de Integración (/api/v1/prestadores)', () => 
 
             await request(app)
                 .get('/api/v1/usuarios')
-                .set('x-usuario-rol', 'USUARIO')
+                .set('Authorization', `Bearer ${tokenUsuario}`)
                 .expect(403);
 
             await request(app)
                 .get('/api/v1/usuarios')
-                .set('x-usuario-rol', 'ADMIN')
+                .set('Authorization', `Bearer ${tokenAdmin}`)
                 .expect(200);
         });
     });

@@ -1,14 +1,27 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
 import { crearApp } from './helpers/crearApp';
+import { jwtServiceSingleton } from '../service/jwt.service';
 
 const app = crearApp();
+
+const tokenAdmin = jwtServiceSingleton.firmarToken({
+    id: 1,
+    email: 'bruna@example.com',
+    rol: 'ADMIN',
+});
+
+const tokenUsuario3 = jwtServiceSingleton.firmarToken({
+    id: 3,
+    email: 'berta@example.com',
+    rol: 'USUARIO',
+});
 
 describe('Normalización 3FN e Integridad Referencial - Tests de Integración', () => {
     it('[⚠1] unifica PK/FK numéricas entre USUARIO, UBICACION, PRESTADOR y RESENA y valida FKs al crear reseñas', async () => {
         const resUsuarios = await request(app)
             .get('/api/v1/usuarios')
-            .set('x-usuario-rol', 'ADMIN')
+            .set('Authorization', `Bearer ${tokenAdmin}`)
             .expect(200);
 
         expect(resUsuarios.body.data.length).toBeGreaterThanOrEqual(7);
@@ -47,6 +60,7 @@ describe('Normalización 3FN e Integridad Referencial - Tests de Integración', 
         // Actualizar códigoPostal y radio en usuario actualiza su ubicacionId normalizada
         const resUpdateUser = await request(app)
             .patch('/api/v1/usuarios/3')
+            .set('Authorization', `Bearer ${tokenUsuario3}`)
             .send({ codigoPostal: '2001', radio: 25 })
             .expect(200);
 
@@ -62,6 +76,7 @@ describe('Normalización 3FN e Integridad Referencial - Tests de Integración', 
         // Restaurar usuario 3 a ubicación 3 original
         await request(app)
             .patch('/api/v1/usuarios/3')
+            .set('Authorization', `Bearer ${tokenUsuario3}`)
             .send({ ubicacionId: 3 })
             .expect(200);
 

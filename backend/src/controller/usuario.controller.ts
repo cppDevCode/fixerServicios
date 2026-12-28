@@ -365,20 +365,7 @@ export class UsuarioController {
                     .json({ code: 400, msg: 'ID de usuario inválido', data: null });
             }
 
-            const rolHeader =
-                typeof req.headers['x-usuario-rol'] === 'string'
-                    ? req.headers['x-usuario-rol'].trim().toUpperCase()
-                    : undefined;
-            const usuarioIdHeader = parsearIdEnteroPositivo(
-                req.headers['x-usuario-id']
-            );
-
-            if (
-                rolHeader &&
-                rolHeader !== 'ADMIN' &&
-                usuarioIdHeader !== null &&
-                usuarioIdHeader !== id
-            ) {
+            if (!req.usuario || req.usuario.id !== id) {
                 return res.status(403).json({
                     code: 403,
                     msg: 'Acceso denegado: solo podés cambiar tu propia contraseña',

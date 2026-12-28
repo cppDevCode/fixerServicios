@@ -2,6 +2,7 @@ import {IUsuario} from '../interfaces/usuario.interface';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
+  construirHeadersAutenticacion,
   esAdmin,
   esPrestador,
   obtenerUsuarioActual,
@@ -36,7 +37,9 @@ export const UsuarioDetallePage = () => {
 
     const fetchUsuario = async () => {
       try {
-        const response = await fetch(`${API_URL}/usuarios/${id}`);
+        const response = await fetch(`${API_URL}/usuarios/${id}`, {
+          headers: construirHeadersAutenticacion(),
+        });
         const result = await response.json();
         if (result.code === 200) setUsuario(result.data);
         else setError('No se encontró el usuario');
@@ -62,7 +65,10 @@ export const UsuarioDetallePage = () => {
     try {
       const response = await fetch(`${API_URL}/usuarios/${id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...construirHeadersAutenticacion(usuarioActual),
+        },
         body: JSON.stringify({
           nombre: usuario.nombre,
           apellido: usuario.apellido,

@@ -14,6 +14,7 @@ import {
     obtenerPrestadorPorId,
 } from '../services/prestador.service';
 import {
+    construirHeadersAutenticacion,
     esAdmin,
     esPrestador,
     EVENTO_CAMBIO_SESION,
@@ -70,7 +71,9 @@ export function PrestadorDetallePage() {
         }
 
         let activo = true;
-        fetch(`/api/v1/usuarios/${usuarioId}`)
+        fetch(`/api/v1/usuarios/${usuarioId}`, {
+            headers: construirHeadersAutenticacion(),
+        })
             .then((res) => (res.ok ? res.json() : null))
             .then((body: { data?: { bloqueadoHasta?: string } } | null) => {
                 if (!activo) return;

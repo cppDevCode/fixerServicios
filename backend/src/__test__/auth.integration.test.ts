@@ -2,6 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { Servidor } from '../core/Servidor';
 import { emailServiceSingleton } from '../service/email.service';
+import { jwtServiceSingleton } from '../service/jwt.service';
 
 const app = new Servidor().obtenerApp();
 
@@ -104,12 +105,22 @@ describe('Auth API - Integración', () => {
       .expect(201);
 
     const userId: number = registro.body.data.usuario.id;
+    const tokenPropio = jwtServiceSingleton.firmarToken({
+      id: userId,
+      email: emailPrueba,
+      rol: 'PRESTADOR',
+      prestadorId: registro.body.data.prestador.id,
+    });
+    const tokenOtroPrestador = jwtServiceSingleton.firmarToken({
+      id: 999,
+      email: 'otro@example.com',
+      rol: 'PRESTADOR',
+    });
 
-    // Otro usuario no ADMIN no puede cambiar la contraseña -> 403
+    // Otro usuario no puede cambiar la contraseña -> 403
     await request(app)
       .patch(`/api/v1/usuarios/${userId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', '999')
+      .set('Authorization', `Bearer ${tokenOtroPrestador}`)
       .send({
         passwordActual: 'claveInicial1',
         nuevaPassword: 'nuevaPassword1',
@@ -120,8 +131,7 @@ describe('Auth API - Integración', () => {
     // Nueva contraseña y confirmación distintas -> 400 (no consume intento de bloqueo)
     await request(app)
       .patch(`/api/v1/usuarios/${userId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', String(userId))
+      .set('Authorization', `Bearer ${tokenPropio}`)
       .send({
         passwordActual: 'claveInicial1',
         nuevaPassword: 'nuevaPassword1',
@@ -132,8 +142,7 @@ describe('Auth API - Integración', () => {
     // Fallo 1 -> 401 (2 intentos restantes)
     const fallo1 = await request(app)
       .patch(`/api/v1/usuarios/${userId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', String(userId))
+      .set('Authorization', `Bearer ${tokenPropio}`)
       .send({
         passwordActual: 'erronea1',
         nuevaPassword: 'nuevaPassword1',
@@ -145,8 +154,7 @@ describe('Auth API - Integración', () => {
     // Fallo 2 -> 401 (1 intento restante)
     const fallo2 = await request(app)
       .patch(`/api/v1/usuarios/${userId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', String(userId))
+      .set('Authorization', `Bearer ${tokenPropio}`)
       .send({
         passwordActual: 'erronea2',
         nuevaPassword: 'nuevaPassword1',
@@ -158,8 +166,7 @@ describe('Auth API - Integración', () => {
     // Fallo 3 -> 423 Locked (bloqueo 30 minutos)
     const fallo3 = await request(app)
       .patch(`/api/v1/usuarios/${userId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', String(userId))
+      .set('Authorization', `Bearer ${tokenPropio}`)
       .send({
         passwordActual: 'erronea3',
         nuevaPassword: 'nuevaPassword1',
@@ -189,6 +196,7 @@ describe('Auth API - Integración', () => {
     // Confirmar que el perfil de usuario informa bloqueadoHasta para persistir el bloqueo en UI
     const resUsuario = await request(app)
       .get(`/api/v1/usuarios/${userId}`)
+      .set('Authorization', `Bearer ${tokenPropio}`)
       .expect(200);
     expect(resUsuario.body.data.bloqueadoHasta).toBeTruthy();
 
@@ -216,11 +224,16 @@ describe('Auth API - Integración', () => {
       .expect(201);
 
     const userId: number = registro.body.data.usuario.id;
+    const tokenUsuario = jwtServiceSingleton.firmarToken({
+      id: userId,
+      email: emailOk,
+      rol: 'PRESTADOR',
+      prestadorId: registro.body.data.prestador.id,
+    });
 
     await request(app)
       .patch(`/api/v1/usuarios/${userId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', String(userId))
+      .set('Authorization', `Bearer ${tokenUsuario}`)
       .send({
         passwordActual: 'passwordVieja1',
         nuevaPassword: 'passwordNueva2',
@@ -317,6 +330,7 @@ describe('Auth API - Integración', () => {
     expect(loginTemporal.body.data.usuario.debeCambiarPassword).toBe(true);
     expect(loginTemporal.body.data.usuario.prestadorId).toBe(prestadorId);
     const usuarioId: number = loginTemporal.body.data.usuario.id;
+    const tokenTemporal: string = loginTemporal.body.data.token;
 
     // Antes de cambiar la contraseña temporal no puede editar su ficha -> 403
     await request(app)
@@ -330,8 +344,7 @@ describe('Auth API - Integración', () => {
     // Intentar cambiar la contraseña temporal sin definir pregunta/respuesta secreta -> 400
     await request(app)
       .patch(`/api/v1/usuarios/${usuarioId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', String(usuarioId))
+      .set('Authorization', `Bearer ${tokenTemporal}`)
       .send({
         passwordActual: passwordTemporal,
         nuevaPassword: 'MiClaveDefinitiva#2026',
@@ -342,8 +355,7 @@ describe('Auth API - Integración', () => {
     // Cambia obligatoriamente su contraseña e ingresa pregunta y respuesta secreta
     await request(app)
       .patch(`/api/v1/usuarios/${usuarioId}/password`)
-      .set('x-usuario-rol', 'PRESTADOR')
-      .set('x-usuario-id', String(usuarioId))
+      .set('Authorization', `Bearer ${tokenTemporal}`)
       .send({
         passwordActual: passwordTemporal,
         nuevaPassword: 'MiClaveDefinitiva#2026',
@@ -424,9 +436,11 @@ describe('Auth API - Integración', () => {
     expect(resSinCodigo.body.msg).toBe(resInexistente.body.msg);
 
     // Flujo completo login -> verificar-otp -> marca emailVerificado = true
-    await iniciarSesionConOtp(emailVerif, 'claveValida123');
+    const sesionVerif = await iniciarSesionConOtp(emailVerif, 'claveValida123');
+    const tokenVerif: string = sesionVerif.body.data.token;
     const perfil = await request(app)
       .get(`/api/v1/usuarios/${usuarioId}`)
+      .set('Authorization', `Bearer ${tokenVerif}`)
       .expect(200);
     expect(perfil.body.data.emailVerificado).toBe(true);
 
@@ -434,8 +448,7 @@ describe('Auth API - Integración', () => {
     for (let i = 0; i < 3; i++) {
       await request(app)
         .patch(`/api/v1/usuarios/${usuarioId}/password`)
-        .set('x-usuario-rol', 'USUARIO')
-        .set('x-usuario-id', String(usuarioId))
+        .set('Authorization', `Bearer ${tokenVerif}`)
         .send({
           passwordActual: `erronea-${i}`,
           nuevaPassword: 'otraPassword123',
@@ -560,6 +573,7 @@ describe('Auth API - Integración', () => {
 
     const perfil = await request(app)
       .get(`/api/v1/usuarios/${usuarioId}`)
+      .set('Authorization', `Bearer ${verif.body.data.token}`)
       .expect(200);
     expect(perfil.body.data.emailVerificado).toBe(true);
   });
@@ -666,8 +680,14 @@ describe('Auth API - Integración', () => {
     expect(registro.body.data.usuario.emailVerificado).toBe(false);
 
     const usuarioId: number = registro.body.data.usuario.id;
+    const tokenAdmin = jwtServiceSingleton.firmarToken({
+      id: 1,
+      email: 'bruna@example.com',
+      rol: 'ADMIN',
+    });
     const perfil = await request(app)
       .get(`/api/v1/usuarios/${usuarioId}`)
+      .set('Authorization', `Bearer ${tokenAdmin}`)
       .expect(200);
     expect(perfil.body.data.email).toBe(emailFallo);
     expect(perfil.body.data.emailVerificado).toBe(false);
