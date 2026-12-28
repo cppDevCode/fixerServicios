@@ -2,6 +2,7 @@ import { IUsuario } from '../interfaces/usuario.interface';
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import * as XLSX from 'xlsx';
+import { fetchAutenticado } from '../services/api.service';
 import {
   construirHeadersAutenticacion,
   EVENTO_CAMBIO_SESION,
@@ -47,7 +48,7 @@ export const UsuariosPage = () => {
       setLoading(true);
       setError(null);
       try {
-        const response = await fetch(`${API_URL}/usuarios?page=${page}&limit=5&search=${search}`, {
+        const response = await fetchAutenticado(`${API_URL}/usuarios?page=${page}&limit=5&search=${search}`, {
           method: 'GET',
           headers: {
             'Content-Type': 'application/json',
@@ -109,7 +110,7 @@ export const UsuariosPage = () => {
               search,
           });
 
-          const response = await fetch(
+          const response = await fetchAutenticado(
               `${API_URL}/usuarios?${params.toString()}`,
               {
                   method: 'GET',

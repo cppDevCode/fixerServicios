@@ -1,6 +1,7 @@
 import {IUsuario} from '../interfaces/usuario.interface';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { fetchAutenticado } from '../services/api.service';
 import {
   construirHeadersAutenticacion,
   esAdmin,
@@ -37,7 +38,7 @@ export const UsuarioDetallePage = () => {
 
     const fetchUsuario = async () => {
       try {
-        const response = await fetch(`${API_URL}/usuarios/${id}`, {
+        const response = await fetchAutenticado(`${API_URL}/usuarios/${id}`, {
           headers: construirHeadersAutenticacion(),
         });
         const result = await response.json();
@@ -63,7 +64,7 @@ export const UsuarioDetallePage = () => {
     setError(null);
     setSuccess(null);
     try {
-      const response = await fetch(`${API_URL}/usuarios/${id}`, {
+      const response = await fetchAutenticado(`${API_URL}/usuarios/${id}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',

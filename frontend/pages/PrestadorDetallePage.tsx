@@ -13,6 +13,7 @@ import {
     obtenerNombreCategoria,
     obtenerPrestadorPorId,
 } from '../services/prestador.service';
+import { fetchAutenticado } from '../services/api.service';
 import {
     construirHeadersAutenticacion,
     esAdmin,
@@ -71,7 +72,7 @@ export function PrestadorDetallePage() {
         }
 
         let activo = true;
-        fetch(`/api/v1/usuarios/${usuarioId}`, {
+        fetchAutenticado(`/api/v1/usuarios/${usuarioId}`, {
             headers: construirHeadersAutenticacion(),
         })
             .then((res) => (res.ok ? res.json() : null))

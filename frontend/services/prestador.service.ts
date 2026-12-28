@@ -6,6 +6,7 @@ import type {
     IPrestador,
     RespuestaApi,
 } from '../interfaces/prestador.interface';
+import { fetchAutenticado } from './api.service';
 import { construirHeadersAutenticacion } from './sesion.service';
 
 export const API_BASE_URL = '/api/v1';
@@ -107,7 +108,7 @@ export async function crearPrestador(
     datos: ICrearPrestador,
     baseUrl: string = API_BASE_URL
 ): Promise<RespuestaApi<IPrestador>> {
-    const respuesta = await fetch(`${baseUrl}/prestadores`, {
+    const respuesta = await fetchAutenticado(`${baseUrl}/prestadores`, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -130,7 +131,7 @@ export async function actualizarPrestador(
     datos: IActualizarPrestador,
     baseUrl: string = API_BASE_URL
 ): Promise<RespuestaApi<IPrestador>> {
-    const respuesta = await fetch(`${baseUrl}/prestadores/${id}`, {
+    const respuesta = await fetchAutenticado(`${baseUrl}/prestadores/${id}`, {
         method: 'PUT',
         headers: {
             'Content-Type': 'application/json',
@@ -157,7 +158,10 @@ export async function eliminarPrestador(
         Object.keys(headersAuth).length > 0
             ? { method: 'DELETE', headers: headersAuth }
             : { method: 'DELETE' };
-    const respuesta = await fetch(`${baseUrl}/prestadores/${id}`, opciones);
+    const respuesta = await fetchAutenticado(
+        `${baseUrl}/prestadores/${id}`,
+        opciones
+    );
 
     const resultado = (await respuesta.json()) as RespuestaApi<null>;
 

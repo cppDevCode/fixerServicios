@@ -1,3 +1,4 @@
+import { fetchAutenticado } from './api.service';
 import { construirHeadersAutenticacion } from './sesion.service';
 
 export const PREGUNTAS_SECRETAS_OPCIONES = [
@@ -65,14 +66,17 @@ export async function cambiarPasswordUsuario(
     datos: IDatosCambioPassword,
     baseUrl: string = '/api/v1'
 ): Promise<IResultadoCambioPassword> {
-    const respuesta = await fetch(`${baseUrl}/usuarios/${usuarioId}/password`, {
-        method: 'PATCH',
-        headers: {
-            'Content-Type': 'application/json',
-            ...construirHeadersAutenticacion(),
-        },
-        body: JSON.stringify(datos),
-    });
+    const respuesta = await fetchAutenticado(
+        `${baseUrl}/usuarios/${usuarioId}/password`,
+        {
+            method: 'PATCH',
+            headers: {
+                'Content-Type': 'application/json',
+                ...construirHeadersAutenticacion(),
+            },
+            body: JSON.stringify(datos),
+        }
+    );
 
     const body = (await respuesta.json()) as {
         code?: number;
