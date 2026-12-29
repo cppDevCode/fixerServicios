@@ -1,7 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
+import { esPersistenciaPostgresActiva } from '../config/database';
 import { IPrestador } from '../interfaces/prestador.interface';
 import { PropositoOtp } from '../service/otp.service';
-import { PrestadorService } from '../service/prestador.service';
+import {
+    ErrorValidacionPrestador,
+    PrestadorService,
+} from '../service/prestador.service';
 import {
     ErrorCredencialesInvalidas,
     ErrorCuentaBloqueada,
@@ -126,68 +130,133 @@ export class UsuarioController {
             }
 
             const rol = esPrestador ? 'PRESTADOR' : 'USUARIO';
+            const ubicacionIdLimpia =
+                parsearIdEnteroPositivo(ubicacionId) ?? undefined;
 
-            // 1. Si es prestador, se crea su perfil profesional en la entidad Prestador
-            let prestadorCreado: IPrestador | null = null;
-            if (esPrestador) {
-                try {
-                    prestadorCreado = this.prestadorService.crear({
-                        nombre,
-                        apellido,
-                        matricula: `MAT-${Date.now()}`,
-                        aniosExperiencia: 0,
-                        acercaDe: 'Profesional registrado en Fixer',
-                        ofreceGarantia: false,
-                        categoriaId: especialidad || 1,
-                        ubicacionId:
-                            parsearIdEnteroPositivo(ubicacionId) ?? undefined,
-                        telefono: { codPais: '+54', codArea: '11', nroTelefono: '' },
-                    });
-                } catch (errorPrestador: unknown) {
-                    console.error(
-                        'Error al crear el prestador vinculado:',
-                        errorPrestador
-                    );
-                }
+            if (!esPrestador) {
+                const {
+                    usuario: nuevoUsuario,
+                    requiereOtp,
+                    proposito,
+                    correoEnviado,
+                } = await this.service.registrarUsuarioConOtp({
+                    nombre,
+                    apellido,
+                    email,
+                    passwordHash: password,
+                    rol,
+                    preguntaSecreta,
+                    respuestaSecretaHash: respuestaSecreta,
+                    ubicacionId: ubicacionIdLimpia,
+                });
+
+                return res.status(201).json({
+                    code: 201,
+                    msg: 'Usuario registrado exitosamente',
+                    data: {
+                        usuario: nuevoUsuario,
+                        prestador: null,
+                        requiereOtp,
+                        proposito,
+                        correoEnviado,
+                    },
+                });
             }
 
-            // 2. Creación del usuario base vinculado a su prestadorId y envío de OTP de registro
-            const {
-                usuario: nuevoUsuario,
-                requiereOtp,
-                proposito,
-                correoEnviado,
-            } = await this.service.registrarUsuarioConOtp({
+            const datosPrestador = {
+                nombre,
+                apellido,
+                matricula: `MAT-${Date.now()}`,
+                aniosExperiencia: 0,
+                acercaDe: 'Profesional registrado en Fixer',
+                ofreceGarantia: false,
+                categoriaId: especialidad || 1,
+                ubicacionId: ubicacionIdLimpia,
+                telefono: { codPais: '+54', codArea: '11', nroTelefono: '' },
+            };
+
+            const datosUsuarioRegistro = {
                 nombre,
                 apellido,
                 email,
                 passwordHash: password,
-                rol,
-                prestadorId: prestadorCreado?.id,
+                rol: 'PRESTADOR' as const,
                 preguntaSecreta,
                 respuestaSecretaHash: respuestaSecreta,
-                ubicacionId: parsearIdEnteroPositivo(ubicacionId) ?? undefined,
-            });
+                ubicacionId: ubicacionIdLimpia,
+            };
 
-            res.status(201).json({
-                code: 201,
-                msg: 'Usuario registrado exitosamente',
-                data: {
+            if (esPersistenciaPostgresActiva()) {
+                const {
                     usuario: nuevoUsuario,
                     prestador: prestadorCreado,
                     requiereOtp,
                     proposito,
                     correoEnviado,
-                },
-            });
+                } = await this.service.registrarPrestadorConOtp(
+                    datosPrestador,
+                    datosUsuarioRegistro,
+                    this.prestadorService
+                );
+
+                return res.status(201).json({
+                    code: 201,
+                    msg: 'Usuario registrado exitosamente',
+                    data: {
+                        usuario: nuevoUsuario,
+                        prestador: prestadorCreado,
+                        requiereOtp,
+                        proposito,
+                        correoEnviado,
+                    },
+                });
+            }
+
+            // En memoria: validar usuario antes y revertir el prestador si falla el alta del usuario
+            await this.service.validarPrecondicionesRegistro(datosUsuarioRegistro);
+            const prestadorCreado: IPrestador =
+                this.prestadorService.crear(datosPrestador);
+
+            try {
+                const {
+                    usuario: nuevoUsuario,
+                    requiereOtp,
+                    proposito,
+                    correoEnviado,
+                } = await this.service.registrarUsuarioConOtp({
+                    ...datosUsuarioRegistro,
+                    prestadorId: prestadorCreado.id,
+                });
+
+                res.status(201).json({
+                    code: 201,
+                    msg: 'Usuario registrado exitosamente',
+                    data: {
+                        usuario: nuevoUsuario,
+                        prestador: prestadorCreado,
+                        requiereOtp,
+                        proposito,
+                        correoEnviado,
+                    },
+                });
+            } catch (errorRegistro: unknown) {
+                this.prestadorService.eliminar(prestadorCreado.id);
+                throw errorRegistro;
+            }
         } catch (error: unknown) {
+            if (error instanceof ErrorValidacionPrestador) {
+                return res
+                    .status(400)
+                    .json({ code: 400, msg: error.message, data: null });
+            }
             if (
                 error instanceof Error &&
                 (error.message === 'El email ya está registrado' ||
                     error.message === 'Formato de email inválido' ||
                     error.message ===
                         'La contraseña debe tener al menos 6 caracteres' ||
-                    error.message === 'La respuesta secreta es obligatoria')
+                    error.message === 'La respuesta secreta es obligatoria' ||
+                    error.message.startsWith('La ubicación con id '))
             ) {
                 return res
                     .status(400)

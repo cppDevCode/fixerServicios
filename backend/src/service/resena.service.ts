@@ -1,3 +1,4 @@
+import { esPersistenciaPostgresActiva } from '../config/database';
 import { IResena } from '../interfaces/resena.interface';
 import {
     PrestadorRepository,
@@ -8,7 +9,8 @@ import {
     resenaRepositorySingleton,
 } from '../repository/resena.repository';
 import {
-    UsuarioRepository,
+    IUsuarioRepository,
+    usuarioPostgresRepositorySingleton,
     usuarioRepositorySingleton,
 } from '../repository/usuario.repository';
 
@@ -32,7 +34,7 @@ export class ResenaService {
     constructor(
         private readonly repository: ResenaRepository = resenaRepositorySingleton,
         private readonly prestadorRepo: PrestadorRepository = prestadorRepositorySingleton,
-        private readonly usuarioRepo: UsuarioRepository = usuarioRepositorySingleton
+        private readonly usuarioRepo: IUsuarioRepository = usuarioRepositorySingleton
     ) {}
 
     listar(params: QueryParams) {
@@ -70,7 +72,9 @@ export class ResenaService {
         return this.calcularPromedio(resenasDelPrestador);
     }
 
-    crear(datos: Partial<Omit<IResena, 'id' | 'createdAt'>>): IResena {
+    async crear(
+        datos: Partial<Omit<IResena, 'id' | 'createdAt'>>
+    ): Promise<IResena> {
         const { prestadorId, usuarioId, calificacion, comentario } = datos;
 
         if (!esIdValido(prestadorId)) {
@@ -84,7 +88,12 @@ export class ResenaService {
                 `El prestador con id ${prestadorId} no existe`
             );
         }
-        if (!this.usuarioRepo.existsById(usuarioId)) {
+        const repoUsuarios =
+            this.usuarioRepo === usuarioRepositorySingleton &&
+            esPersistenciaPostgresActiva()
+                ? usuarioPostgresRepositorySingleton
+                : this.usuarioRepo;
+        if (!(await repoUsuarios.existsById(usuarioId))) {
             throw new ErrorValidacion(
                 `El usuario con id ${usuarioId} no existe`
             );

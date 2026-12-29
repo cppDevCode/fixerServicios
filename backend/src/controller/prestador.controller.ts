@@ -1,10 +1,12 @@
+import { Prisma } from '@prisma/client';
 import { NextFunction, Request, Response } from 'express';
-import { esPersistenciaPostgresActiva, prisma } from '../config/database';
+import { esPersistenciaPostgresActiva } from '../config/database';
 import { IFiltrosPrestador } from '../interfaces/filtro.prestador.interface';
 import { IPrestador } from '../interfaces/prestador.interface';
 import { RespuestaApi } from '../interfaces/respuestaApi.interface';
 import {
-    UsuarioRepository,
+    IUsuarioRepository,
+    usuarioPostgresRepositorySingleton,
     usuarioRepositorySingleton,
 } from '../repository/usuario.repository';
 import {
@@ -39,8 +41,9 @@ function parsearNumeroPositivoQuery(valor: unknown): number | undefined {
 export class PrestadorController {
     constructor(
         private readonly service = new PrestadorService(),
-        private readonly usuarioRepo: UsuarioRepository = usuarioRepositorySingleton,
-        private readonly emailService: EmailService = emailServiceSingleton
+        private readonly usuarioRepo: IUsuarioRepository = usuarioRepositorySingleton,
+        private readonly emailService: EmailService = emailServiceSingleton,
+        private readonly usuarioPostgresRepo: IUsuarioRepository = usuarioPostgresRepositorySingleton
     ) {}
 
     public listar = (
@@ -346,9 +349,8 @@ export class PrestadorController {
                 return;
             }
 
-            const usuarioExistente = await prisma.usuario.findUnique({
-                where: { email: emailLimpio },
-            });
+            const usuarioExistente =
+                await this.usuarioPostgresRepo.findByEmail(emailLimpio);
             if (usuarioExistente) {
                 res.status(409).json({
                     codigo: 409,
@@ -358,25 +360,18 @@ export class PrestadorController {
                 return;
             }
 
-            const nuevo = await this.service.crearEnBd(datosPrestador);
             const passwordTemporal = generarPasswordSeguraAleatoria(12);
+            const passwordTemporalHash = await hashearPassword(passwordTemporal);
 
-            await prisma.usuario.create({
-                data: {
-                    nombre: nuevo.nombre,
-                    apellido: nuevo.apellido,
+            const { prestador: nuevo } = await this.service.crearConUsuarioEnBd(
+                datosPrestador,
+                {
                     email: emailLimpio,
-                    passwordHash: passwordTemporal,
-                    rol: 'PRESTADOR',
+                    passwordHash: passwordTemporalHash,
                     emailVerificado: true,
-                    prestadorId: nuevo.id,
-                    ubicacionId: nuevo.ubicacionId ?? null,
-                    telefonoCodPais: nuevo.telefono.codPais,
-                    telefonoCodArea: nuevo.telefono.codArea,
-                    telefonoNro: nuevo.telefono.nroTelefono,
                     debeCambiarPassword: true,
-                },
-            });
+                }
+            );
 
             const correo = await this.emailService.enviarCredencialesTemporales(
                 {
@@ -399,6 +394,17 @@ export class PrestadorController {
                 },
             });
         } catch (error: unknown) {
+            if (
+                error instanceof Prisma.PrismaClientKnownRequestError &&
+                error.code === 'P2002'
+            ) {
+                res.status(409).json({
+                    codigo: 409,
+                    msj: `Ya existe una cuenta registrada con el correo ${emailLimpio}`,
+                    datos: null,
+                });
+                return;
+            }
             if (error instanceof ErrorValidacionPrestador) {
                 res.status(400).json({
                     codigo: 400,
@@ -436,17 +442,22 @@ export class PrestadorController {
             const passwordTemporal = generarPasswordSeguraAleatoria(12);
             const passwordTemporalHash = await hashearPassword(passwordTemporal);
 
-            await this.usuarioRepo.create({
-                nombre: nuevo.nombre,
-                apellido: nuevo.apellido,
-                email: emailLimpio,
-                passwordHash: passwordTemporalHash,
-                rol: 'PRESTADOR',
-                prestadorId: nuevo.id,
-                ubicacionId: nuevo.ubicacionId,
-                telefono: nuevo.telefono,
-                debeCambiarPassword: true,
-            });
+            try {
+                await this.usuarioRepo.create({
+                    nombre: nuevo.nombre,
+                    apellido: nuevo.apellido,
+                    email: emailLimpio,
+                    passwordHash: passwordTemporalHash,
+                    rol: 'PRESTADOR',
+                    prestadorId: nuevo.id,
+                    ubicacionId: nuevo.ubicacionId,
+                    telefono: nuevo.telefono,
+                    debeCambiarPassword: true,
+                });
+            } catch (errorUsuario: unknown) {
+                this.service.eliminar(nuevo.id);
+                throw errorUsuario;
+            }
 
             const correo = await this.emailService.enviarCredencialesTemporales(
                 {

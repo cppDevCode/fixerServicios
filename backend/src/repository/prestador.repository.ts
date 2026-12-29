@@ -224,7 +224,9 @@ function mapearFilaEnriquecida(fila: IFilaPrestadorEnriquecida): IPrestador {
  * además de filtros insensibles a tildes, matrícula, garantía, rating mínimo y paginado SQL.
  */
 export class PrismaPrestadorRepository {
-    constructor(private readonly db: PrismaClient = prismaDefault) {}
+    constructor(
+        private readonly db: PrismaClient | Prisma.TransactionClient = prismaDefault
+    ) {}
 
     async listarPaginado(
         filtros: IFiltrosPrestador,

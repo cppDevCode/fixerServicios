@@ -1,8 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
-import { esPersistenciaPostgresActiva, prisma } from '../config/database';
+import { esPersistenciaPostgresActiva } from '../config/database';
 import { RespuestaApi } from '../interfaces/respuestaApi.interface';
 import { RolUsuario } from '../interfaces/usuario.interface';
-import { usuarioRepositorySingleton } from '../repository/usuario.repository';
+import {
+    usuarioPostgresRepositorySingleton,
+    usuarioRepositorySingleton,
+} from '../repository/usuario.repository';
 import {
     ErrorAutenticacionJwt,
     extraerTokenBearer,
@@ -365,118 +368,69 @@ export function verificarPermisoEditarPrestador(
             prestadorIdSesion > 0 &&
             prestadorIdSesion === prestadorIdObjetivo
         ) {
-            if (esPersistenciaPostgresActiva()) {
-                return (async () => {
-                    try {
-                        const cuenta = await prisma.usuario.findFirst({
-                            where: usuarioIdSesion
-                                ? { id: usuarioIdSesion }
-                                : { prestadorId: prestadorIdSesion },
-                        });
+            return (async () => {
+                try {
+                    const usuarioRepo = esPersistenciaPostgresActiva()
+                        ? usuarioPostgresRepositorySingleton
+                        : usuarioRepositorySingleton;
 
-                        if (
-                            cuenta?.bloqueadoHasta &&
-                            cuenta.bloqueadoHasta.getTime() > Date.now()
-                        ) {
-                            const minutosRestantes = Math.max(
-                                1,
-                                Math.ceil(
-                                    (cuenta.bloqueadoHasta.getTime() -
-                                        Date.now()) /
-                                        60000
-                                )
-                            );
-                            res.status(423).json({
-                                codigo: 423,
-                                msj: `Tu cuenta está bloqueada por intentos fallidos de contraseña. No podés editar tu ficha profesional durante los próximos ${minutosRestantes} ${
-                                    minutosRestantes === 1
-                                        ? 'minuto'
-                                        : 'minutos'
-                                }.`,
-                                datos: null,
-                            });
-                            return;
-                        }
-
-                        const requiereCambio = cuenta
-                            ? Boolean(cuenta.debeCambiarPassword)
-                            : Boolean(usuario.debeCambiarPassword);
-
-                        if (requiereCambio) {
-                            res.status(403).json({
-                                codigo: 403,
-                                msj: 'Debés cambiar tu contraseña temporal antes de editar tu ficha profesional',
-                                datos: null,
-                            });
-                            return;
-                        }
-
-                        if (
-                            req.body &&
-                            typeof req.body === 'object' &&
-                            'ratingPromedio' in req.body
-                        ) {
-                            delete (req.body as Record<string, unknown>)
-                                .ratingPromedio;
-                        }
-                        next();
-                    } catch (err) {
-                        next(err);
+                    const bloqueo = await usuarioRepo.obtenerBloqueoActivo(
+                        usuarioIdSesion,
+                        prestadorIdSesion
+                    );
+                    if (bloqueo) {
+                        const respuestaBloqueada: RespuestaApi<null> = {
+                            codigo: 423,
+                            msj: `Tu cuenta está bloqueada por intentos fallidos de contraseña. No podés editar tu ficha profesional durante los próximos ${bloqueo.minutosRestantes} ${
+                                bloqueo.minutosRestantes === 1
+                                    ? 'minuto'
+                                    : 'minutos'
+                            }.`,
+                            datos: null,
+                        };
+                        res.status(423).json(respuestaBloqueada);
+                        return;
                     }
-                })();
-            }
 
-            const bloqueo = usuarioRepositorySingleton.obtenerBloqueoActivo(
-                usuarioIdSesion,
-                prestadorIdSesion
-            );
-            if (bloqueo) {
-                const respuestaBloqueada: RespuestaApi<null> = {
-                    codigo: 423,
-                    msj: `Tu cuenta está bloqueada por intentos fallidos de contraseña. No podés editar tu ficha profesional durante los próximos ${bloqueo.minutosRestantes} ${
-                        bloqueo.minutosRestantes === 1 ? 'minuto' : 'minutos'
-                    }.`,
-                    datos: null,
-                };
-                res.status(423).json(respuestaBloqueada);
-                return;
-            }
-
-            const existeEnRepositorio =
-                usuarioIdSesion !== undefined &&
-                usuarioRepositorySingleton.existsById(usuarioIdSesion);
-            const debeCambiarClave = existeEnRepositorio
-                ? usuarioRepositorySingleton.requiereCambioPassword(
-                      usuarioIdSesion,
-                      prestadorIdSesion
-                  )
-                : Boolean(
-                      usuario.debeCambiarPassword ||
-                          usuarioRepositorySingleton.requiereCambioPassword(
+                    const existeEnRepositorio =
+                        usuarioIdSesion !== undefined &&
+                        (await usuarioRepo.existsById(usuarioIdSesion));
+                    const debeCambiarClave = existeEnRepositorio
+                        ? await usuarioRepo.requiereCambioPassword(
                               usuarioIdSesion,
                               prestadorIdSesion
                           )
-                  );
+                        : Boolean(
+                              usuario.debeCambiarPassword ||
+                                  (await usuarioRepo.requiereCambioPassword(
+                                      usuarioIdSesion,
+                                      prestadorIdSesion
+                                  ))
+                          );
 
-            if (debeCambiarClave) {
-                const respuestaCambioObligatorio: RespuestaApi<null> = {
-                    codigo: 403,
-                    msj: 'Debés cambiar tu contraseña temporal antes de editar tu ficha profesional',
-                    datos: null,
-                };
-                res.status(403).json(respuestaCambioObligatorio);
-                return;
-            }
+                    if (debeCambiarClave) {
+                        const respuestaCambioObligatorio: RespuestaApi<null> = {
+                            codigo: 403,
+                            msj: 'Debés cambiar tu contraseña temporal antes de editar tu ficha profesional',
+                            datos: null,
+                        };
+                        res.status(403).json(respuestaCambioObligatorio);
+                        return;
+                    }
 
-            if (
-                req.body &&
-                typeof req.body === 'object' &&
-                'ratingPromedio' in req.body
-            ) {
-                delete (req.body as Record<string, unknown>).ratingPromedio;
-            }
-            next();
-            return;
+                    if (
+                        req.body &&
+                        typeof req.body === 'object' &&
+                        'ratingPromedio' in req.body
+                    ) {
+                        delete (req.body as Record<string, unknown>)
+                            .ratingPromedio;
+                    }
+                    next();
+                } catch (err) {
+                    next(err);
+                }
+            })();
         }
 
         const respuestaPropio: RespuestaApi<null> = {

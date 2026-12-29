@@ -1,11 +1,15 @@
 import { randomInt } from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import { esPersistenciaPostgresActiva } from '../config/database';
 import {
     ITokenSeguridad,
     ITokenSeguridadRepository,
     TipoTokenSeguridad,
 } from '../interfaces/tokenSeguridad.interface';
-import { tokenSeguridadRepositorySingleton } from '../repository/tokenSeguridad.repository';
+import {
+    tokenSeguridadPostgresRepositorySingleton,
+    tokenSeguridadRepositorySingleton,
+} from '../repository/tokenSeguridad.repository';
 
 export const DURACION_OTP_MS = 10 * 60 * 1000; // 10 minutos
 export const MAX_INTENTOS_OTP = 5;
@@ -63,16 +67,29 @@ function generarCodigoSeisDigitos(): string {
 }
 
 export class OtpService {
+    private readonly repoExplicitamenteInyectado: boolean;
+
     constructor(
-        private readonly repo: ITokenSeguridadRepository = tokenSeguridadRepositorySingleton
-    ) {}
+        private readonly repo: ITokenSeguridadRepository = tokenSeguridadRepositorySingleton,
+        private readonly postgresRepo: ITokenSeguridadRepository = tokenSeguridadPostgresRepositorySingleton
+    ) {
+        this.repoExplicitamenteInyectado =
+            repo !== tokenSeguridadRepositorySingleton;
+    }
+
+    private obtenerRepo(): ITokenSeguridadRepository {
+        if (this.repoExplicitamenteInyectado) {
+            return this.repo;
+        }
+        return esPersistenciaPostgresActiva() ? this.postgresRepo : this.repo;
+    }
 
     public async obtenerUltimoToken(
         usuarioId: number,
         proposito: PropositoOtp
     ): Promise<ITokenSeguridad | null> {
         const tipo = traducirPropositoATipo(proposito);
-        return this.repo.findUltimoPorUsuarioYTipo(usuarioId, tipo);
+        return this.obtenerRepo().findUltimoPorUsuarioYTipo(usuarioId, tipo);
     }
 
     public async generar(
@@ -81,14 +98,15 @@ export class OtpService {
         ahora: Date = new Date()
     ): Promise<IResultadoGeneracionOtp> {
         const tipo = traducirPropositoATipo(proposito);
+        const repo = this.obtenerRepo();
 
-        await this.repo.invalidarActivosPorUsuarioYTipo(usuarioId, tipo, ahora);
+        await repo.invalidarActivosPorUsuarioYTipo(usuarioId, tipo, ahora);
 
         const codigo = generarCodigoSeisDigitos();
         const codigoHash = await bcrypt.hash(codigo, obtenerCostoBcrypt());
         const expiraEn = new Date(ahora.getTime() + DURACION_OTP_MS);
 
-        const creado = await this.repo.create({
+        const creado = await repo.create({
             usuarioId,
             tipo,
             codigoHash,
@@ -110,10 +128,8 @@ export class OtpService {
         ahora: Date = new Date()
     ): Promise<ResultadoVerificacionOtp> {
         const tipo = traducirPropositoATipo(proposito);
-        const token = await this.repo.findUltimoPorUsuarioYTipo(
-            usuarioId,
-            tipo
-        );
+        const repo = this.obtenerRepo();
+        const token = await repo.findUltimoPorUsuarioYTipo(usuarioId, tipo);
 
         if (!token) {
             return {
@@ -156,7 +172,7 @@ export class OtpService {
             (await bcrypt.compare(codigoLimpio, token.codigoHash));
 
         if (!coincide) {
-            const actualizado = await this.repo.incrementarIntentos(token.id);
+            const actualizado = await repo.incrementarIntentos(token.id);
             const intentosActuales = actualizado?.intentos ?? token.intentos + 1;
             const intentosRestantes = Math.max(
                 0,
@@ -181,7 +197,14 @@ export class OtpService {
             };
         }
 
-        await this.repo.marcarUsado(token.id, ahora);
+        const marcado = await repo.marcarUsado(token.id, ahora);
+        if (!marcado) {
+            return {
+                valido: false,
+                motivo: 'YA_USADO',
+                mensaje: 'El código de verificación ya fue utilizado',
+            };
+        }
 
         return {
             valido: true,
