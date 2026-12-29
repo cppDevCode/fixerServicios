@@ -1,5 +1,5 @@
 
-import { Request, Response } from "express";
+import { NextFunction, Request, Response } from "express";
 import { IResena } from "../interfaces/resena.interface";
 import { RespuestaApi } from "../interfaces/respuestaApi.interface";
 import { ErrorValidacion, ResenaService } from "../service/resena.service";
@@ -57,9 +57,13 @@ export class ResenaController {
         });
     }
 
-    public crear = (req: Request, res: Response): void => {
+    public crear = async (
+        req: Request,
+        res: Response,
+        next?: NextFunction
+    ): Promise<void> => {
         try {
-            const nueva = this.service.crear(req.body ?? {});
+            const nueva = await this.service.crear(req.body ?? {});
 
             res.status(201).json({
                 codigo: 201,
@@ -73,6 +77,10 @@ export class ResenaController {
                     msj: error.message,
                     datos: null
                 });
+                return;
+            }
+            if (next) {
+                next(error);
                 return;
             }
             throw error;

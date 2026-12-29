@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { Prisma } from '@prisma/client';
+import { esPersistenciaPostgresActiva } from '../config/database';
+import { IPrestador } from '../interfaces/prestador.interface';
 import { ITokenSeguridadRepository } from '../interfaces/tokenSeguridad.interface';
+import { IUbicacion } from '../interfaces/ubicacion.interface';
 import {
     IActualizarUsuarioPayload,
     IUsuario,
@@ -7,14 +11,18 @@ import {
 } from '../interfaces/usuario.interface';
 import { tokenSeguridadRepositorySingleton } from '../repository/tokenSeguridad.repository';
 import {
+    PrismaUbicacionRepository,
     UbicacionRepository,
+    ubicacionPostgresRepositorySingleton,
     ubicacionRepositorySingleton,
 } from '../repository/ubicacion.repository';
 import {
-    UsuarioRepository,
+    IDatosUbicacionBusqueda,
+    IUsuarioRepository,
+    usuarioPostgresRepositorySingleton,
     usuarioRepositorySingleton,
 } from '../repository/usuario.repository';
-import { PrestadorService } from './prestador.service';
+import { DatosCrearPrestador, PrestadorService } from './prestador.service';
 import { EmailService, emailServiceSingleton } from './email.service';
 import { jwtServiceSingleton } from './jwt.service';
 import {
@@ -105,13 +113,59 @@ const normalizarTexto = (texto: string): string => {
 };
 
 export class UsuarioService {
+    private readonly repoExplicitamenteInyectado: boolean;
+    private readonly ubicacionRepoExplicitamenteInyectado: boolean;
+
     constructor(
-        private readonly repo: UsuarioRepository = usuarioRepositorySingleton,
+        private readonly repo: IUsuarioRepository = usuarioRepositorySingleton,
         private readonly ubicacionRepo: UbicacionRepository = ubicacionRepositorySingleton,
         private readonly otpService: OtpService = otpServiceSingleton,
         private readonly emailService: EmailService = emailServiceSingleton,
-        private readonly tokenSeguridadRepo: ITokenSeguridadRepository = tokenSeguridadRepositorySingleton
-    ) {}
+        private readonly tokenSeguridadRepo: ITokenSeguridadRepository = tokenSeguridadRepositorySingleton,
+        private readonly postgresRepo: IUsuarioRepository = usuarioPostgresRepositorySingleton,
+        private readonly ubicacionPostgresRepo: PrismaUbicacionRepository = ubicacionPostgresRepositorySingleton
+    ) {
+        this.repoExplicitamenteInyectado = repo !== usuarioRepositorySingleton;
+        this.ubicacionRepoExplicitamenteInyectado =
+            ubicacionRepo !== ubicacionRepositorySingleton;
+    }
+
+    private obtenerRepo(): IUsuarioRepository {
+        if (this.repoExplicitamenteInyectado) {
+            return this.repo;
+        }
+        return esPersistenciaPostgresActiva() ? this.postgresRepo : this.repo;
+    }
+
+    private async buscarUbicacionPorId(
+        id: number
+    ): Promise<IUbicacion | undefined> {
+        if (this.ubicacionRepoExplicitamenteInyectado) {
+            return this.ubicacionRepo.findById(id);
+        }
+        if (
+            !this.repoExplicitamenteInyectado &&
+            esPersistenciaPostgresActiva()
+        ) {
+            return this.ubicacionPostgresRepo.findById(id);
+        }
+        return this.obtenerRepo().findUbicacionById(id);
+    }
+
+    private async buscarOCrearUbicacion(
+        datos: IDatosUbicacionBusqueda
+    ): Promise<IUbicacion> {
+        if (this.ubicacionRepoExplicitamenteInyectado) {
+            return this.ubicacionRepo.findOrCreate(datos);
+        }
+        if (
+            !this.repoExplicitamenteInyectado &&
+            esPersistenciaPostgresActiva()
+        ) {
+            return this.ubicacionPostgresRepo.findOrCreate(datos);
+        }
+        return this.obtenerRepo().findOrCreateUbicacion(datos);
+    }
 
     private validarDatosRegistro(data: Omit<IUsuario, 'id' | 'createdAt'>) {
         const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -128,7 +182,10 @@ export class UsuarioService {
         }
     }
 
-    private proyectarPublico(usuario: IUsuario): IUsuarioPublico {
+    private async proyectarPublico(
+        usuario: IUsuario,
+        ubicacionesMapa?: Map<number, IUbicacion>
+    ): Promise<IUsuarioPublico> {
         const {
             passwordHash: _passwordHash,
             respuestaSecretaHash: _respuestaSecretaHash,
@@ -139,10 +196,12 @@ export class UsuarioService {
         void _respuestaSecretaHash;
         void _intentosFallidosPassword;
 
-        const ubicacion =
-            usuario.ubicacionId !== undefined
-                ? this.ubicacionRepo.findById(usuario.ubicacionId)
-                : undefined;
+        let ubicacion: IUbicacion | undefined;
+        if (usuario.ubicacionId !== undefined) {
+            ubicacion = ubicacionesMapa
+                ? ubicacionesMapa.get(usuario.ubicacionId)
+                : await this.buscarUbicacionPorId(usuario.ubicacionId);
+        }
 
         const bloqueoVigente =
             datosPublicos.bloqueadoHasta &&
@@ -189,14 +248,24 @@ export class UsuarioService {
         limit: number = 10,
         search: string = ''
     ) {
-        let usuarios = await this.repo.findAll();
+        const repo = this.obtenerRepo();
+        const [todosUsuarios, ubicaciones] = await Promise.all([
+            repo.findAll(),
+            repo.findAllUbicaciones(),
+        ]);
+        const ubicacionesMapa = new Map<number, IUbicacion>(
+            ubicaciones.map((ub) => [ub.id, ub])
+        );
+        let usuarios = todosUsuarios;
 
         if (search) {
             const searchNormalizado = normalizarTexto(search);
-            const ubicaciones = await this.repo.findAllUbicaciones();
 
             usuarios = usuarios.filter((u) => {
-                const ubicacion = ubicaciones.find((ub) => ub.id === u.ubicacionId);
+                const ubicacion =
+                    u.ubicacionId !== undefined
+                        ? ubicacionesMapa.get(u.ubicacionId)
+                        : undefined;
                 const localidad = ubicacion ? ubicacion.localidad : '';
                 const provincia = ubicacion ? ubicacion.provincia : '';
 
@@ -218,9 +287,11 @@ export class UsuarioService {
 
         const total = usuarios.length;
         const startIndex = (page - 1) * limit;
-        const items = usuarios
-            .slice(startIndex, startIndex + limit)
-            .map((u) => this.proyectarPublico(u));
+        const items = await Promise.all(
+            usuarios
+                .slice(startIndex, startIndex + limit)
+                .map((u) => this.proyectarPublico(u, ubicacionesMapa))
+        );
 
         return {
             items,
@@ -234,7 +305,7 @@ export class UsuarioService {
     }
 
     async obtenerUsuarioPorId(id: number): Promise<IUsuarioPublico> {
-        const usuario = await this.repo.findById(id);
+        const usuario = await this.obtenerRepo().findById(id);
         if (!usuario) throw new Error('Usuario no encontrado');
         return this.proyectarPublico(usuario);
     }
@@ -243,7 +314,8 @@ export class UsuarioService {
         id: number,
         data: IActualizarUsuarioPayload
     ): Promise<IUsuarioPublico> {
-        const actual = await this.repo.findById(id);
+        const repo = this.obtenerRepo();
+        const actual = await repo.findById(id);
         if (!actual) throw new Error('Usuario no encontrado');
 
         const {
@@ -260,7 +332,7 @@ export class UsuarioService {
         } = data;
 
         if (email) {
-            const existing = await this.repo.findByEmail(email);
+            const existing = await repo.findByEmail(email);
             if (existing && existing.id !== id) {
                 throw new Error('El email ya está en uso por otro usuario');
             }
@@ -280,9 +352,11 @@ export class UsuarioService {
                     : undefined;
 
             if (ubicacionIdActualizada !== undefined) {
-                const existente = this.ubicacionRepo.findById(ubicacionIdActualizada);
+                const existente = await this.buscarUbicacionPorId(
+                    ubicacionIdActualizada
+                );
                 if (existente) {
-                    const nuevaUbicacion = this.ubicacionRepo.findOrCreate({
+                    const nuevaUbicacion = await this.buscarOCrearUbicacion({
                         pais: existente.pais,
                         provincia: provincia ?? existente.provincia,
                         localidad: localidad ?? existente.localidad,
@@ -292,7 +366,7 @@ export class UsuarioService {
                     ubicacionIdActualizada = nuevaUbicacion.id;
                 }
             } else {
-                const nuevaUbicacion = this.ubicacionRepo.findOrCreate({
+                const nuevaUbicacion = await this.buscarOCrearUbicacion({
                     provincia,
                     localidad,
                     codigoPostal,
@@ -318,35 +392,69 @@ export class UsuarioService {
             datosActualizacion.ubicacionId = ubicacionId;
         }
 
-        const updated = await this.repo.update(id, datosActualizacion);
+        let updated: IUsuario | null;
+        try {
+            updated = await repo.update(id, datosActualizacion);
+        } catch (error: unknown) {
+            if (
+                error instanceof Prisma.PrismaClientKnownRequestError &&
+                error.code === 'P2002'
+            ) {
+                throw new Error('El email ya está en uso por otro usuario');
+            }
+            throw error;
+        }
         if (!updated) throw new Error('Usuario no encontrado');
 
         return this.proyectarPublico(updated);
     }
 
-    async crearUsuario(
+    async validarPrecondicionesRegistro(
         data: Omit<IUsuario, 'id' | 'createdAt'>
-    ): Promise<IUsuarioPublico> {
+    ): Promise<void> {
         this.validarDatosRegistro(data);
 
-        const existing = await this.repo.findByEmail(data.email);
+        const repo = this.obtenerRepo();
+        const existing = await repo.findByEmail(data.email);
         if (existing) {
             throw new Error('El email ya está registrado');
         }
 
         if (data.ubicacionId !== undefined) {
-            const ubicacionExiste = this.ubicacionRepo.findById(data.ubicacionId);
+            const ubicacionExiste = await this.buscarUbicacionPorId(
+                data.ubicacionId
+            );
             if (!ubicacionExiste) {
-                throw new Error(`La ubicación con id ${data.ubicacionId} no existe`);
+                throw new Error(
+                    `La ubicación con id ${data.ubicacionId} no existe`
+                );
             }
         }
+    }
 
+    async crearUsuario(
+        data: Omit<IUsuario, 'id' | 'createdAt'>
+    ): Promise<IUsuarioPublico> {
+        await this.validarPrecondicionesRegistro(data);
+
+        const repo = this.obtenerRepo();
         const passwordHash = await hashearPassword(data.passwordHash);
-        const creado = await this.repo.create({
-            ...data,
-            passwordHash,
-            emailVerificado: false,
-        });
+        let creado: IUsuario;
+        try {
+            creado = await repo.create({
+                ...data,
+                passwordHash,
+                emailVerificado: false,
+            });
+        } catch (error: unknown) {
+            if (
+                error instanceof Prisma.PrismaClientKnownRequestError &&
+                error.code === 'P2002'
+            ) {
+                throw new Error('El email ya está registrado');
+            }
+            throw error;
+        }
         return this.proyectarPublico(creado);
     }
 
@@ -388,16 +496,92 @@ export class UsuarioService {
         };
     }
 
-    private emitirSesionUsuario(user: IUsuario) {
+    async registrarPrestadorConOtp(
+        datosPrestador: DatosCrearPrestador,
+        data: Omit<IUsuario, 'id' | 'createdAt'>,
+        prestadorService: PrestadorService = new PrestadorService(),
+        ahoraMs: number = Date.now()
+    ): Promise<{
+        usuario: IUsuarioPublico;
+        prestador: IPrestador;
+        requiereOtp: true;
+        proposito: 'REGISTRO';
+        correoEnviado: boolean;
+    }> {
+        await this.validarPrecondicionesRegistro(data);
+        const passwordHash = await hashearPassword(data.passwordHash);
+
+        let prestador: IPrestador;
+        let usuarioEntidad: IUsuario;
+        try {
+            const resultado = await prestadorService.crearConUsuarioEnBd(
+                datosPrestador,
+                {
+                    email: data.email.trim(),
+                    passwordHash,
+                    emailVerificado: false,
+                    debeCambiarPassword: Boolean(data.debeCambiarPassword),
+                    preguntaSecreta: data.preguntaSecreta,
+                    respuestaSecretaHash: data.respuestaSecretaHash,
+                }
+            );
+            prestador = resultado.prestador;
+            usuarioEntidad = resultado.usuario;
+        } catch (error: unknown) {
+            if (
+                error instanceof Prisma.PrismaClientKnownRequestError &&
+                error.code === 'P2002'
+            ) {
+                throw new Error('El email ya está registrado');
+            }
+            throw error;
+        }
+
+        const usuario = await this.proyectarPublico(usuarioEntidad);
+        const ahora = new Date(ahoraMs);
+        const { codigo } = await this.otpService.generar(
+            usuario.id,
+            'REGISTRO',
+            ahora
+        );
+
+        let correoEnviado = true;
+        try {
+            await this.emailService.enviarCodigoOtp({
+                destinatario: usuario.email,
+                nombre: usuario.nombre,
+                codigo,
+                proposito: 'REGISTRO',
+                minutosValidez: 10,
+            });
+        } catch {
+            correoEnviado = false;
+        }
+
+        return {
+            usuario,
+            prestador,
+            requiereOtp: true,
+            proposito: 'REGISTRO',
+            correoEnviado,
+        };
+    }
+
+    private async emitirSesionUsuario(user: IUsuario) {
         let prestadorId: number | null = user.prestadorId ?? null;
 
         if (user.rol === 'PRESTADOR' && !prestadorId) {
             try {
                 const prestadorService = new PrestadorService();
-                const prestadores = prestadorService.listar({
-                    limit: 100,
-                    search: user.nombre,
-                });
+                const prestadores = esPersistenciaPostgresActiva()
+                    ? await prestadorService.listarEnBd({
+                          limit: 100,
+                          search: user.nombre,
+                      })
+                    : prestadorService.listar({
+                          limit: 100,
+                          search: user.nombre,
+                      });
 
                 const prestadorEncontrado = prestadores.datos.find(
                     (p) =>
@@ -443,7 +627,8 @@ export class UsuarioService {
         passwordPlana: string,
         ahoraMs: number = Date.now()
     ) {
-        const user = await this.repo.findByEmail(email);
+        const repo = this.obtenerRepo();
+        const user = await repo.findByEmail(email);
 
         if (!user) {
             throw new Error('Credenciales inválidas');
@@ -451,7 +636,7 @@ export class UsuarioService {
 
         const bloqueoExpirado = this.verificarBloqueoActivo(user, ahoraMs);
         if (bloqueoExpirado) {
-            await this.repo.update(user.id, {
+            await repo.update(user.id, {
                 intentosFallidosPassword: 0,
                 bloqueadoHasta: undefined,
             });
@@ -497,7 +682,8 @@ export class UsuarioService {
         proposito: PropositoOtp,
         ahoraMs: number = Date.now()
     ) {
-        const user = await this.repo.findByEmail(email);
+        const repo = this.obtenerRepo();
+        const user = await repo.findByEmail(email);
 
         if (!user) {
             throw new ErrorCredencialesInvalidas(MENSAJE_OTP_GENERICO);
@@ -505,7 +691,7 @@ export class UsuarioService {
 
         const bloqueoExpirado = this.verificarBloqueoActivo(user, ahoraMs);
         if (bloqueoExpirado) {
-            await this.repo.update(user.id, {
+            await repo.update(user.id, {
                 intentosFallidosPassword: 0,
                 bloqueadoHasta: undefined,
             });
@@ -529,7 +715,7 @@ export class UsuarioService {
             );
         }
 
-        await this.repo.update(user.id, { emailVerificado: true });
+        await repo.update(user.id, { emailVerificado: true });
 
         return this.emitirSesionUsuario(user);
     }
@@ -539,7 +725,8 @@ export class UsuarioService {
         proposito: PropositoOtp,
         ahoraMs: number = Date.now()
     ): Promise<{ mensaje: string }> {
-        const user = await this.repo.findByEmail(email);
+        const repo = this.obtenerRepo();
+        const user = await repo.findByEmail(email);
 
         if (!user) {
             return { mensaje: MENSAJE_REENVIO_GENERICO };
@@ -547,7 +734,7 @@ export class UsuarioService {
 
         const bloqueoExpirado = this.verificarBloqueoActivo(user, ahoraMs);
         if (bloqueoExpirado) {
-            await this.repo.update(user.id, {
+            await repo.update(user.id, {
                 intentosFallidosPassword: 0,
                 bloqueadoHasta: undefined,
             });
@@ -643,7 +830,8 @@ export class UsuarioService {
             );
         }
 
-        const user = await this.repo.findById(id);
+        const repo = this.obtenerRepo();
+        const user = await repo.findById(id);
         if (!user) {
             throw new Error('Usuario no encontrado');
         }
@@ -683,7 +871,7 @@ export class UsuarioService {
                 const bloqueadoHasta = new Date(
                     ahoraMs + DURACION_BLOQUEO_MS
                 ).toISOString();
-                await this.repo.update(id, {
+                await repo.update(id, {
                     intentosFallidosPassword: nuevosIntentos,
                     bloqueadoHasta,
                 });
@@ -695,7 +883,7 @@ export class UsuarioService {
                 );
             }
 
-            await this.repo.update(id, {
+            await repo.update(id, {
                 intentosFallidosPassword: nuevosIntentos,
                 bloqueadoHasta: undefined,
             });
@@ -716,7 +904,7 @@ export class UsuarioService {
         }
 
         const nuevoPasswordHash = await hashearPassword(nuevaPassword);
-        await this.repo.update(id, {
+        await repo.update(id, {
             passwordHash: nuevoPasswordHash,
             intentosFallidosPassword: 0,
             bloqueadoHasta: undefined,
@@ -743,7 +931,7 @@ export class UsuarioService {
             return { mensaje: MENSAJE_RECUPERACION_GENERICO };
         }
 
-        const user = await this.repo.findByEmail(emailLimpio);
+        const user = await this.obtenerRepo().findByEmail(emailLimpio);
         if (!user) {
             return { mensaje: MENSAJE_RECUPERACION_GENERICO };
         }
@@ -834,13 +1022,14 @@ export class UsuarioService {
             throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
         }
 
-        const usuario = await this.repo.findById(registro.usuarioId);
+        const repo = this.obtenerRepo();
+        const usuario = await repo.findById(registro.usuarioId);
         if (!usuario) {
             throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
         }
 
         const passwordHash = await hashearPassword(nuevaPassword);
-        const actualizado = await this.repo.update(usuario.id, {
+        const actualizado = await repo.update(usuario.id, {
             passwordHash,
             intentosFallidosPassword: 0,
             bloqueadoHasta: undefined,

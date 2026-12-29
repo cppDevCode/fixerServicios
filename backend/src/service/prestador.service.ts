@@ -1,8 +1,11 @@
+import { PrismaClient } from '@prisma/client';
+import { prisma as prismaDefault } from '../config/database';
 import { IFiltrosPrestador } from '../interfaces/filtro.prestador.interface';
 import {
     IPrestador,
     IPrestadorEntidad,
 } from '../interfaces/prestador.interface';
+import { IUsuario } from '../interfaces/usuario.interface';
 import {
     CategoriaRepository,
     categoriaPostgresRepositorySingleton,
@@ -26,7 +29,8 @@ import {
     ubicacionRepositorySingleton,
 } from '../repository/ubicacion.repository';
 import {
-    UsuarioRepository,
+    IUsuarioRepository,
+    PrismaUsuarioRepository,
     usuarioRepositorySingleton,
 } from '../repository/usuario.repository';
 
@@ -51,16 +55,26 @@ export type DatosActualizarPrestador = Partial<
     categoriaId?: number | string;
 };
 
+export interface IDatosUsuarioPrestadorEnBd {
+    email: string;
+    passwordHash: string;
+    emailVerificado?: boolean;
+    debeCambiarPassword?: boolean;
+    preguntaSecreta?: string;
+    respuestaSecretaHash?: string;
+}
+
 export class PrestadorService {
     constructor(
         private readonly repository: PrestadorRepository = prestadorRepositorySingleton,
         private readonly categoriaRepo: CategoriaRepository = categoriaRepositorySingleton,
         private readonly ubicacionRepo: UbicacionRepository = ubicacionRepositorySingleton,
         private readonly resenaRepo: ResenaRepository = resenaRepositorySingleton,
-        private readonly usuarioRepo: UsuarioRepository = usuarioRepositorySingleton,
+        private readonly usuarioRepo: IUsuarioRepository = usuarioRepositorySingleton,
         private readonly postgresRepo: PrismaPrestadorRepository = prestadorPostgresRepositorySingleton,
         private readonly categoriaPostgresRepo: PrismaCategoriaRepository = categoriaPostgresRepositorySingleton,
-        private readonly ubicacionPostgresRepo: PrismaUbicacionRepository = ubicacionPostgresRepositorySingleton
+        private readonly ubicacionPostgresRepo: PrismaUbicacionRepository = ubicacionPostgresRepositorySingleton,
+        private readonly db: PrismaClient = prismaDefault
     ) {}
 
     public listar(filtros: IFiltrosPrestador) {
@@ -308,6 +322,89 @@ export class PrestadorService {
         );
     }
 
+    public async crearConUsuarioEnBd(
+        datosPrestador: DatosCrearPrestador,
+        datosUsuario: IDatosUsuarioPrestadorEnBd
+    ): Promise<{ prestador: IPrestador; usuario: IUsuario }> {
+        const categoria =
+            await this.categoriaPostgresRepo.resolverPorReferencia(
+                datosPrestador.categoriaId
+            );
+        if (!categoria) {
+            throw new ErrorValidacionPrestador(
+                `La categoría '${datosPrestador.categoriaId}' no existe`
+            );
+        }
+
+        const { entidadCreada, usuarioCreado } = await this.db.$transaction(
+            async (tx) => {
+                const ubicacionTxRepo = new PrismaUbicacionRepository(tx);
+                const prestadorTxRepo = new PrismaPrestadorRepository(tx);
+                const usuarioTxRepo = new PrismaUsuarioRepository(
+                    tx,
+                    ubicacionTxRepo
+                );
+
+                const ubicacionId = await this.resolverUbicacionIdEnBd(
+                    {
+                        ubicacionId: datosPrestador.ubicacionId,
+                        provincia: datosPrestador.provincia,
+                        localidad: datosPrestador.localidad,
+                        codigoPostal: datosPrestador.codigoPostal,
+                        radio: datosPrestador.radio,
+                    },
+                    ubicacionTxRepo
+                );
+
+                const prestadorNuevo = await prestadorTxRepo.create({
+                    nombre: datosPrestador.nombre,
+                    apellido: datosPrestador.apellido,
+                    fotoUrl: datosPrestador.fotoUrl,
+                    matricula: datosPrestador.matricula,
+                    aniosExperiencia: datosPrestador.aniosExperiencia,
+                    acercaDe: datosPrestador.acercaDe,
+                    ofreceGarantia: datosPrestador.ofreceGarantia,
+                    categoriaId: categoria.id,
+                    ubicacionId,
+                    telefono: datosPrestador.telefono,
+                });
+
+                const usuarioNuevo = await usuarioTxRepo.create({
+                    nombre: prestadorNuevo.nombre,
+                    apellido: prestadorNuevo.apellido,
+                    email: datosUsuario.email,
+                    passwordHash: datosUsuario.passwordHash,
+                    rol: 'PRESTADOR',
+                    emailVerificado: datosUsuario.emailVerificado ?? false,
+                    prestadorId: prestadorNuevo.id,
+                    ubicacionId: prestadorNuevo.ubicacionId,
+                    telefono: prestadorNuevo.telefono,
+                    preguntaSecreta: datosUsuario.preguntaSecreta,
+                    respuestaSecretaHash: datosUsuario.respuestaSecretaHash,
+                    debeCambiarPassword: Boolean(
+                        datosUsuario.debeCambiarPassword
+                    ),
+                });
+
+                return {
+                    entidadCreada: prestadorNuevo,
+                    usuarioCreado: usuarioNuevo,
+                };
+            }
+        );
+
+        const enriquecido = await this.postgresRepo.findByIdEnriquecido(
+            entidadCreada.id
+        );
+        return {
+            prestador: enriquecido ?? {
+                ...entidadCreada,
+                categoriaNombre: categoria.nombre,
+            },
+            usuario: usuarioCreado,
+        };
+    }
+
     public actualizar(
         id: number,
         datos: DatosActualizarPrestador
@@ -475,7 +572,7 @@ export class PrestadorService {
         const eliminado = this.repository.delete(id);
         if (eliminado) {
             this.resenaRepo.deleteByPrestadorId(id);
-            this.usuarioRepo.desvincularPrestador(id);
+            void this.usuarioRepo.desvincularPrestador(id);
         }
         return eliminado;
     }
@@ -523,17 +620,18 @@ export class PrestadorService {
         return ubicacion.id;
     }
 
-    private async resolverUbicacionIdEnBd(datos: {
-        ubicacionId?: number;
-        provincia?: string;
-        localidad?: string;
-        codigoPostal?: string;
-        radio?: number;
-    }): Promise<number | undefined> {
+    private async resolverUbicacionIdEnBd(
+        datos: {
+            ubicacionId?: number;
+            provincia?: string;
+            localidad?: string;
+            codigoPostal?: string;
+            radio?: number;
+        },
+        ubicacionRepo: PrismaUbicacionRepository = this.ubicacionPostgresRepo
+    ): Promise<number | undefined> {
         if (datos.ubicacionId !== undefined) {
-            const existente = await this.ubicacionPostgresRepo.findById(
-                datos.ubicacionId
-            );
+            const existente = await ubicacionRepo.findById(datos.ubicacionId);
             if (!existente) {
                 throw new ErrorValidacionPrestador(
                     `La ubicación con id ${datos.ubicacionId} no existe`
@@ -555,7 +653,7 @@ export class PrestadorService {
             return undefined;
         }
 
-        const ubicacion = await this.ubicacionPostgresRepo.findOrCreate({
+        const ubicacion = await ubicacionRepo.findOrCreate({
             provincia: datos.provincia,
             localidad: datos.localidad,
             codigoPostal: datos.codigoPostal,

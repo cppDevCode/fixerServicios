@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma as prismaDefault } from '../config/database';
 import { IUbicacion } from '../interfaces/ubicacion.interface';
 
@@ -198,7 +198,9 @@ export class UbicacionRepository {
  * Repositorio de Ubicaciones respaldado por PostgreSQL mediante Prisma ORM.
  */
 export class PrismaUbicacionRepository {
-    constructor(private readonly db: PrismaClient = prismaDefault) {}
+    constructor(
+        private readonly db: PrismaClient | Prisma.TransactionClient = prismaDefault
+    ) {}
 
     async findAll(): Promise<IUbicacion[]> {
         return this.db.ubicacion.findMany({

@@ -1,9 +1,57 @@
-import { IUsuario } from '../interfaces/usuario.interface';
+import {
+    Prisma,
+    PrismaClient,
+    RolUsuario as PrismaRolUsuario,
+    Usuario as PrismaUsuario,
+} from '@prisma/client';
+import { prisma as prismaDefault } from '../config/database';
+import { IUsuario, RolUsuario } from '../interfaces/usuario.interface';
 import { IUbicacion } from '../interfaces/ubicacion.interface';
 import {
+    PrismaUbicacionRepository,
     UbicacionRepository,
+    ubicacionPostgresRepositorySingleton,
     ubicacionRepositorySingleton,
 } from './ubicacion.repository';
+
+export interface IBloqueoUsuarioActivo {
+    bloqueadoHasta: string;
+    minutosRestantes: number;
+}
+
+export interface IDatosUbicacionBusqueda {
+    pais?: string;
+    provincia?: string;
+    localidad?: string;
+    codigoPostal?: string;
+    radio?: number;
+}
+
+export interface IUsuarioRepository {
+    findAll(): Promise<IUsuario[]>;
+    findById(id: number): Promise<IUsuario | undefined>;
+    findByEmail(email: string): Promise<IUsuario | undefined>;
+    existsById(id: number): Promise<boolean>;
+    obtenerBloqueoActivo(
+        usuarioId?: number,
+        prestadorId?: number,
+        ahoraMs?: number
+    ): Promise<IBloqueoUsuarioActivo | null>;
+    requiereCambioPassword(
+        usuarioId?: number,
+        prestadorId?: number
+    ): Promise<boolean>;
+    desvincularPrestador(prestadorId: number): Promise<void>;
+    update(
+        id: number,
+        data: Partial<Omit<IUsuario, 'id' | 'createdAt'>>
+    ): Promise<IUsuario | null>;
+    create(data: Omit<IUsuario, 'id' | 'createdAt'>): Promise<IUsuario>;
+    delete(id: number): Promise<boolean>;
+    findUbicacionById(id: number): Promise<IUbicacion | undefined>;
+    findAllUbicaciones(): Promise<IUbicacion[]>;
+    findOrCreateUbicacion(datos: IDatosUbicacionBusqueda): Promise<IUbicacion>;
+}
 
 // Mock normalizado de Usuarios (IDs numéricos homogéneos con RESENA.usuarioId y PRESTADOR.id)
 // Incluye clientes 3..7 referenciados en resena.mock.ts para garantizar integridad referencial.
@@ -98,7 +146,7 @@ export const usuariosMock: IUsuario[] = [
     },
 ];
 
-export class UsuarioRepository {
+export class UsuarioRepository implements IUsuarioRepository {
     private usuarios: IUsuario[] = usuariosMock.map((u) => ({ ...u }));
 
     constructor(
@@ -114,15 +162,15 @@ export class UsuarioRepository {
         return encontrado ? { ...encontrado } : undefined;
     }
 
-    existsById(id: number): boolean {
+    async existsById(id: number): Promise<boolean> {
         return this.usuarios.some((u) => u.id === id);
     }
 
-    obtenerBloqueoActivo(
+    async obtenerBloqueoActivo(
         usuarioId?: number,
         prestadorId?: number,
         ahoraMs: number = Date.now()
-    ): { bloqueadoHasta: string; minutosRestantes: number } | null {
+    ): Promise<IBloqueoUsuarioActivo | null> {
         const usuario =
             usuarioId !== undefined
                 ? this.usuarios.find((u) => u.id === usuarioId)
@@ -146,10 +194,10 @@ export class UsuarioRepository {
         };
     }
 
-    requiereCambioPassword(
+    async requiereCambioPassword(
         usuarioId?: number,
         prestadorId?: number
-    ): boolean {
+    ): Promise<boolean> {
         const usuario =
             usuarioId !== undefined
                 ? this.usuarios.find((u) => u.id === usuarioId)
@@ -159,7 +207,7 @@ export class UsuarioRepository {
         return Boolean(usuario?.debeCambiarPassword);
     }
 
-    desvincularPrestador(prestadorId: number): void {
+    async desvincularPrestador(prestadorId: number): Promise<void> {
         for (const usuario of this.usuarios) {
             if (usuario.prestadorId === prestadorId) {
                 usuario.prestadorId = undefined;
@@ -202,6 +250,13 @@ export class UsuarioRepository {
         return { ...nuevoUsuario };
     }
 
+    async delete(id: number): Promise<boolean> {
+        const index = this.usuarios.findIndex((u) => u.id === id);
+        if (index === -1) return false;
+        this.usuarios.splice(index, 1);
+        return true;
+    }
+
     async findUbicacionById(id: number): Promise<IUbicacion | undefined> {
         return this.ubicacionRepo.findById(id);
     }
@@ -210,9 +265,310 @@ export class UsuarioRepository {
         return this.ubicacionRepo.findAll();
     }
 
+    async findOrCreateUbicacion(
+        datos: IDatosUbicacionBusqueda
+    ): Promise<IUbicacion> {
+        return this.ubicacionRepo.findOrCreate(datos);
+    }
+
     private siguienteId(): number {
         return this.usuarios.reduce((max, u) => Math.max(max, u.id), 0) + 1;
     }
 }
 
+function mapearUsuarioPrisma(registro: PrismaUsuario): IUsuario {
+    const tieneTelefono =
+        registro.telefonoCodPais !== null ||
+        registro.telefonoCodArea !== null ||
+        registro.telefonoNro !== null;
+
+    return {
+        id: registro.id,
+        nombre: registro.nombre,
+        apellido: registro.apellido,
+        email: registro.email,
+        passwordHash: registro.passwordHash,
+        rol: registro.rol as RolUsuario,
+        emailVerificado: registro.emailVerificado,
+        ...(registro.prestadorId !== null
+            ? { prestadorId: registro.prestadorId }
+            : {}),
+        ...(registro.ubicacionId !== null
+            ? { ubicacionId: registro.ubicacionId }
+            : {}),
+        ...(tieneTelefono
+            ? {
+                  telefono: {
+                      codPais: registro.telefonoCodPais ?? '+54',
+                      codArea: registro.telefonoCodArea ?? '',
+                      nroTelefono: registro.telefonoNro ?? '',
+                  },
+              }
+            : {}),
+        ...(registro.fechaNacimiento !== null
+            ? { fechaNacimiento: registro.fechaNacimiento }
+            : {}),
+        ...(registro.preguntaSecreta !== null
+            ? { preguntaSecreta: registro.preguntaSecreta }
+            : {}),
+        ...(registro.respuestaSecretaHash !== null
+            ? { respuestaSecretaHash: registro.respuestaSecretaHash }
+            : {}),
+        intentosFallidosPassword: registro.intentosFallidosPassword,
+        ...(registro.bloqueadoHasta !== null
+            ? { bloqueadoHasta: registro.bloqueadoHasta.toISOString() }
+            : {}),
+        debeCambiarPassword: registro.debeCambiarPassword,
+        createdAt: registro.createdAt.toISOString(),
+        updatedAt: registro.updatedAt.toISOString(),
+    };
+}
+
+/**
+ * Repositorio de Usuarios respaldado por PostgreSQL mediante Prisma ORM.
+ * Mantiene la misma interfaz asíncrona que el repositorio en memoria.
+ */
+export class PrismaUsuarioRepository implements IUsuarioRepository {
+    private readonly ubicacionRepo: PrismaUbicacionRepository;
+
+    constructor(
+        private readonly db: PrismaClient | Prisma.TransactionClient = prismaDefault,
+        ubicacionRepo?: PrismaUbicacionRepository
+    ) {
+        this.ubicacionRepo =
+            ubicacionRepo ??
+            (db === prismaDefault
+                ? ubicacionPostgresRepositorySingleton
+                : new PrismaUbicacionRepository(db));
+    }
+
+    async findAll(): Promise<IUsuario[]> {
+        const registros = await this.db.usuario.findMany({
+            orderBy: { id: 'asc' },
+        });
+        return registros.map(mapearUsuarioPrisma);
+    }
+
+    async findById(id: number): Promise<IUsuario | undefined> {
+        const encontrado = await this.db.usuario.findUnique({
+            where: { id },
+        });
+        return encontrado ? mapearUsuarioPrisma(encontrado) : undefined;
+    }
+
+    async findByEmail(email: string): Promise<IUsuario | undefined> {
+        const emailLimpio = email.trim();
+        if (!emailLimpio) {
+            return undefined;
+        }
+
+        const encontrado = await this.db.usuario.findFirst({
+            where: {
+                email: {
+                    equals: emailLimpio,
+                    mode: 'insensitive',
+                },
+            },
+        });
+        return encontrado ? mapearUsuarioPrisma(encontrado) : undefined;
+    }
+
+    async existsById(id: number): Promise<boolean> {
+        const cantidad = await this.db.usuario.count({
+            where: { id },
+        });
+        return cantidad > 0;
+    }
+
+    private async buscarPorUsuarioOPrestador(
+        usuarioId?: number,
+        prestadorId?: number
+    ): Promise<PrismaUsuario | null> {
+        if (usuarioId !== undefined) {
+            return this.db.usuario.findUnique({
+                where: { id: usuarioId },
+            });
+        }
+        if (prestadorId !== undefined) {
+            return this.db.usuario.findUnique({
+                where: { prestadorId },
+            });
+        }
+        return null;
+    }
+
+    async obtenerBloqueoActivo(
+        usuarioId?: number,
+        prestadorId?: number,
+        ahoraMs: number = Date.now()
+    ): Promise<IBloqueoUsuarioActivo | null> {
+        const usuario = await this.buscarPorUsuarioOPrestador(
+            usuarioId,
+            prestadorId
+        );
+        if (!usuario?.bloqueadoHasta) {
+            return null;
+        }
+
+        const hastaMs = usuario.bloqueadoHasta.getTime();
+        if (!Number.isFinite(hastaMs) || ahoraMs >= hastaMs) {
+            return null;
+        }
+
+        const minutosRestantes = Math.max(
+            1,
+            Math.ceil((hastaMs - ahoraMs) / 60000)
+        );
+        return {
+            bloqueadoHasta: usuario.bloqueadoHasta.toISOString(),
+            minutosRestantes,
+        };
+    }
+
+    async requiereCambioPassword(
+        usuarioId?: number,
+        prestadorId?: number
+    ): Promise<boolean> {
+        const usuario = await this.buscarPorUsuarioOPrestador(
+            usuarioId,
+            prestadorId
+        );
+        return Boolean(usuario?.debeCambiarPassword);
+    }
+
+    async desvincularPrestador(prestadorId: number): Promise<void> {
+        await this.db.usuario.updateMany({
+            where: { prestadorId },
+            data: { prestadorId: null },
+        });
+    }
+
+    async update(
+        id: number,
+        data: Partial<Omit<IUsuario, 'id' | 'createdAt'>>
+    ): Promise<IUsuario | null> {
+        const actual = await this.db.usuario.findUnique({
+            where: { id },
+        });
+        if (!actual) {
+            return null;
+        }
+
+        const tieneProp = (clave: keyof Partial<Omit<IUsuario, 'id' | 'createdAt'>>) =>
+            Object.prototype.hasOwnProperty.call(data, clave);
+
+        const datosUpdate: Prisma.UsuarioUncheckedUpdateInput = {};
+
+        if (data.nombre !== undefined) datosUpdate.nombre = data.nombre;
+        if (data.apellido !== undefined) datosUpdate.apellido = data.apellido;
+        if (data.email !== undefined) datosUpdate.email = data.email.trim();
+        if (data.passwordHash !== undefined) {
+            datosUpdate.passwordHash = data.passwordHash;
+        }
+        if (data.rol !== undefined) {
+            datosUpdate.rol = data.rol as PrismaRolUsuario;
+        }
+        if (data.emailVerificado !== undefined) {
+            datosUpdate.emailVerificado = data.emailVerificado;
+        }
+        if (tieneProp('prestadorId')) {
+            datosUpdate.prestadorId = data.prestadorId ?? null;
+        }
+        if (tieneProp('ubicacionId')) {
+            datosUpdate.ubicacionId = data.ubicacionId ?? null;
+        }
+        if (tieneProp('telefono')) {
+            datosUpdate.telefonoCodPais = data.telefono?.codPais ?? null;
+            datosUpdate.telefonoCodArea = data.telefono?.codArea ?? null;
+            datosUpdate.telefonoNro = data.telefono?.nroTelefono ?? null;
+        }
+        if (tieneProp('fechaNacimiento')) {
+            datosUpdate.fechaNacimiento = data.fechaNacimiento ?? null;
+        }
+        if (tieneProp('preguntaSecreta')) {
+            datosUpdate.preguntaSecreta = data.preguntaSecreta ?? null;
+        }
+        if (tieneProp('respuestaSecretaHash')) {
+            datosUpdate.respuestaSecretaHash =
+                data.respuestaSecretaHash ?? null;
+        }
+        if (data.intentosFallidosPassword !== undefined) {
+            datosUpdate.intentosFallidosPassword =
+                data.intentosFallidosPassword;
+        }
+        if (tieneProp('bloqueadoHasta')) {
+            datosUpdate.bloqueadoHasta = data.bloqueadoHasta
+                ? new Date(data.bloqueadoHasta)
+                : null;
+        }
+        if (data.debeCambiarPassword !== undefined) {
+            datosUpdate.debeCambiarPassword = Boolean(data.debeCambiarPassword);
+        }
+
+        const actualizado = await this.db.usuario.update({
+            where: { id },
+            data: datosUpdate,
+        });
+
+        return mapearUsuarioPrisma(actualizado);
+    }
+
+    async create(data: Omit<IUsuario, 'id' | 'createdAt'>): Promise<IUsuario> {
+        const creado = await this.db.usuario.create({
+            data: {
+                nombre: data.nombre,
+                apellido: data.apellido,
+                email: data.email.trim(),
+                passwordHash: data.passwordHash,
+                rol: data.rol as PrismaRolUsuario,
+                emailVerificado: data.emailVerificado ?? false,
+                prestadorId: data.prestadorId ?? null,
+                ubicacionId: data.ubicacionId ?? null,
+                telefonoCodPais: data.telefono?.codPais ?? null,
+                telefonoCodArea: data.telefono?.codArea ?? null,
+                telefonoNro: data.telefono?.nroTelefono ?? null,
+                fechaNacimiento: data.fechaNacimiento ?? null,
+                preguntaSecreta: data.preguntaSecreta ?? null,
+                respuestaSecretaHash: data.respuestaSecretaHash ?? null,
+                intentosFallidosPassword: data.intentosFallidosPassword ?? 0,
+                bloqueadoHasta: data.bloqueadoHasta
+                    ? new Date(data.bloqueadoHasta)
+                    : null,
+                debeCambiarPassword: Boolean(data.debeCambiarPassword),
+            },
+        });
+
+        return mapearUsuarioPrisma(creado);
+    }
+
+    async delete(id: number): Promise<boolean> {
+        const actual = await this.db.usuario.findUnique({
+            where: { id },
+        });
+        if (!actual) {
+            return false;
+        }
+
+        await this.db.usuario.delete({
+            where: { id },
+        });
+        return true;
+    }
+
+    async findUbicacionById(id: number): Promise<IUbicacion | undefined> {
+        return this.ubicacionRepo.findById(id);
+    }
+
+    async findAllUbicaciones(): Promise<IUbicacion[]> {
+        return this.ubicacionRepo.findAll();
+    }
+
+    async findOrCreateUbicacion(
+        datos: IDatosUbicacionBusqueda
+    ): Promise<IUbicacion> {
+        return this.ubicacionRepo.findOrCreate(datos);
+    }
+}
+
 export const usuarioRepositorySingleton = new UsuarioRepository();
+export const usuarioPostgresRepositorySingleton = new PrismaUsuarioRepository();
