@@ -9,7 +9,10 @@ import {
     IUsuario,
     IUsuarioPublico,
 } from '../interfaces/usuario.interface';
-import { tokenSeguridadRepositorySingleton } from '../repository/tokenSeguridad.repository';
+import {
+    tokenSeguridadPostgresRepositorySingleton,
+    tokenSeguridadRepositorySingleton,
+} from '../repository/tokenSeguridad.repository';
 import {
     PrismaUbicacionRepository,
     UbicacionRepository,
@@ -115,6 +118,7 @@ const normalizarTexto = (texto: string): string => {
 export class UsuarioService {
     private readonly repoExplicitamenteInyectado: boolean;
     private readonly ubicacionRepoExplicitamenteInyectado: boolean;
+    private readonly tokenSeguridadRepoExplicitamenteInyectado: boolean;
 
     constructor(
         private readonly repo: IUsuarioRepository = usuarioRepositorySingleton,
@@ -123,11 +127,14 @@ export class UsuarioService {
         private readonly emailService: EmailService = emailServiceSingleton,
         private readonly tokenSeguridadRepo: ITokenSeguridadRepository = tokenSeguridadRepositorySingleton,
         private readonly postgresRepo: IUsuarioRepository = usuarioPostgresRepositorySingleton,
-        private readonly ubicacionPostgresRepo: PrismaUbicacionRepository = ubicacionPostgresRepositorySingleton
+        private readonly ubicacionPostgresRepo: PrismaUbicacionRepository = ubicacionPostgresRepositorySingleton,
+        private readonly tokenSeguridadPostgresRepo: ITokenSeguridadRepository = tokenSeguridadPostgresRepositorySingleton
     ) {
         this.repoExplicitamenteInyectado = repo !== usuarioRepositorySingleton;
         this.ubicacionRepoExplicitamenteInyectado =
             ubicacionRepo !== ubicacionRepositorySingleton;
+        this.tokenSeguridadRepoExplicitamenteInyectado =
+            tokenSeguridadRepo !== tokenSeguridadRepositorySingleton;
     }
 
     private obtenerRepo(): IUsuarioRepository {
@@ -135,6 +142,15 @@ export class UsuarioService {
             return this.repo;
         }
         return esPersistenciaPostgresActiva() ? this.postgresRepo : this.repo;
+    }
+
+    private obtenerTokenSeguridadRepo(): ITokenSeguridadRepository {
+        if (this.tokenSeguridadRepoExplicitamenteInyectado) {
+            return this.tokenSeguridadRepo;
+        }
+        return esPersistenciaPostgresActiva()
+            ? this.tokenSeguridadPostgresRepo
+            : this.tokenSeguridadRepo;
     }
 
     private async buscarUbicacionPorId(
@@ -936,11 +952,11 @@ export class UsuarioService {
             return { mensaje: MENSAJE_RECUPERACION_GENERICO };
         }
 
-        const ultimoToken =
-            await this.tokenSeguridadRepo.findUltimoPorUsuarioYTipo(
-                user.id,
-                'RESET_PASSWORD'
-            );
+        const tokenRepo = this.obtenerTokenSeguridadRepo();
+        const ultimoToken = await tokenRepo.findUltimoPorUsuarioYTipo(
+            user.id,
+            'RESET_PASSWORD'
+        );
         if (
             ultimoToken &&
             ahoraMs - ultimoToken.createdAt.getTime() <
@@ -950,7 +966,7 @@ export class UsuarioService {
         }
 
         const ahora = new Date(ahoraMs);
-        await this.tokenSeguridadRepo.invalidarActivosPorUsuarioYTipo(
+        await tokenRepo.invalidarActivosPorUsuarioYTipo(
             user.id,
             'RESET_PASSWORD',
             ahora
@@ -962,7 +978,7 @@ export class UsuarioService {
             .digest('hex');
         const expiraEn = new Date(ahoraMs + DURACION_RESET_PASSWORD_MS);
 
-        await this.tokenSeguridadRepo.create({
+        await tokenRepo.create({
             usuarioId: user.id,
             tipo: 'RESET_PASSWORD',
             codigoHash,
@@ -1006,10 +1022,11 @@ export class UsuarioService {
             );
         }
 
+        const tokenRepo = this.obtenerTokenSeguridadRepo();
         const codigoHash = createHash('sha256')
             .update(tokenLimpio)
             .digest('hex');
-        const registro = await this.tokenSeguridadRepo.findByCodigoHashYTipo(
+        const registro = await tokenRepo.findByCodigoHashYTipo(
             codigoHash,
             'RESET_PASSWORD'
         );
@@ -1029,6 +1046,14 @@ export class UsuarioService {
         }
 
         const passwordHash = await hashearPassword(nuevaPassword);
+        const tokenUsado = await tokenRepo.marcarUsado(
+            registro.id,
+            new Date(ahoraMs)
+        );
+        if (!tokenUsado) {
+            throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
+        }
+
         const actualizado = await repo.update(usuario.id, {
             passwordHash,
             intentosFallidosPassword: 0,
@@ -1038,11 +1063,6 @@ export class UsuarioService {
         if (!actualizado) {
             throw new ErrorValidacionUsuario(MENSAJE_TOKEN_RESET_INVALIDO);
         }
-
-        await this.tokenSeguridadRepo.marcarUsado(
-            registro.id,
-            new Date(ahoraMs)
-        );
 
         return { mensaje: 'Contraseña restablecida exitosamente' };
     }
