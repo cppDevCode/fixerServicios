@@ -325,13 +325,16 @@ export const UsuariosPage = () => {
                                 <th>Rol</th>
                                 <th>Estado</th>
                                 <th>Ubicación ID</th>
+                                <th className="usuarios-col-acciones">
+                                    Acciones
+                                </th>
                             </tr>
                         </thead>
                         <tbody>
                             {usuarios.length === 0 ? (
                                 <tr>
                                     <td
-                                        colSpan={6}
+                                        colSpan={7}
                                         style={{
                                             textAlign: 'center',
                                             padding: '2rem',
@@ -377,6 +380,14 @@ export const UsuariosPage = () => {
                                                 </span>
                                             </td>
                                             <td>{user.ubicacionId || '-'}</td>
+                                            <td className="usuarios-col-acciones">
+                                                <Link
+                                                    to={`/usuarios/${user.id}`}
+                                                    className="btn-usuario-accion"
+                                                >
+                                                    Ver / editar
+                                                </Link>
+                                            </td>
                                         </tr>
                                     );
                                 })
