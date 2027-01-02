@@ -42,9 +42,40 @@ export class UsuarioController {
         try {
             const page = Number(req.query.page) || 1;
             const limit = Number(req.query.limit) || 10;
-            const search = (req.query.search as string) || '';
+            const search =
+                typeof req.query.search === 'string' ? req.query.search : '';
 
-            const result = await this.service.listarUsuarios(page, limit, search);
+            if (
+                req.query.rol !== undefined &&
+                typeof req.query.rol !== 'string'
+            ) {
+                return res.status(400).json({
+                    code: 400,
+                    msg: 'Rol inválido. Valores permitidos: ADMIN, PRESTADOR, USUARIO',
+                    data: null,
+                });
+            }
+
+            if (
+                req.query.estado !== undefined &&
+                typeof req.query.estado !== 'string'
+            ) {
+                return res.status(400).json({
+                    code: 400,
+                    msg: 'Estado inválido. Valores permitidos: BLOQUEADO, VERIFICADO, SIN_VERIFICAR',
+                    data: null,
+                });
+            }
+
+            const result = await this.service.listarUsuarios(
+                page,
+                limit,
+                search,
+                {
+                    rol: req.query.rol,
+                    estado: req.query.estado,
+                }
+            );
 
             res.status(200).json({
                 code: 200,
@@ -53,6 +84,11 @@ export class UsuarioController {
                 meta: result.meta,
             });
         } catch (error: unknown) {
+            if (error instanceof ErrorValidacionUsuario) {
+                return res
+                    .status(400)
+                    .json({ code: 400, msg: error.message, data: null });
+            }
             next(error);
         }
     };

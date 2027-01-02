@@ -3,6 +3,29 @@ import { IUbicacion } from './ubicacion.interface';
 
 export type RolUsuario = 'USUARIO' | 'PRESTADOR' | 'ADMIN';
 
+export type EstadoUsuario = 'BLOQUEADO' | 'VERIFICADO' | 'SIN_VERIFICAR';
+
+export const ROLES_USUARIO_VALIDOS: readonly RolUsuario[] = [
+    'ADMIN',
+    'PRESTADOR',
+    'USUARIO',
+];
+
+export const ESTADOS_USUARIO_VALIDOS: readonly EstadoUsuario[] = [
+    'BLOQUEADO',
+    'VERIFICADO',
+    'SIN_VERIFICAR',
+];
+
+export interface IFiltrosListadoUsuarios {
+    page: number;
+    limit: number;
+    search?: string;
+    rol?: RolUsuario;
+    estado?: EstadoUsuario;
+    ahora?: Date;
+}
+
 /**
  * Entidad normalizada almacenada en el repositorio de Usuarios.
  * La geografía (código postal, localidad, provincia y radio de cobertura)
@@ -38,6 +61,7 @@ export interface IUsuarioPublico
         IUsuario,
         'passwordHash' | 'respuestaSecretaHash' | 'intentosFallidosPassword'
     > {
+    estado?: EstadoUsuario;
     ubicacion?: IUbicacion;
     codigoPostal?: string;
     radio?: number;

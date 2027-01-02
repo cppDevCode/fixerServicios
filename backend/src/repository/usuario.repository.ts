@@ -5,7 +5,12 @@ import {
     Usuario as PrismaUsuario,
 } from '@prisma/client';
 import { prisma as prismaDefault } from '../config/database';
-import { IUsuario, RolUsuario } from '../interfaces/usuario.interface';
+import {
+    EstadoUsuario,
+    IFiltrosListadoUsuarios,
+    IUsuario,
+    RolUsuario,
+} from '../interfaces/usuario.interface';
 import { IUbicacion } from '../interfaces/ubicacion.interface';
 import {
     PrismaUbicacionRepository,
@@ -27,8 +32,29 @@ export interface IDatosUbicacionBusqueda {
     radio?: number;
 }
 
+export interface IResultadoPaginadoUsuarios {
+    usuarios: IUsuario[];
+    total: number;
+}
+
+export function derivarEstadoUsuario(
+    usuario: Pick<IUsuario, 'emailVerificado' | 'bloqueadoHasta'>,
+    ahoraMs: number = Date.now()
+): EstadoUsuario {
+    if (usuario.bloqueadoHasta) {
+        const hastaMs = new Date(usuario.bloqueadoHasta).getTime();
+        if (Number.isFinite(hastaMs) && hastaMs > ahoraMs) {
+            return 'BLOQUEADO';
+        }
+    }
+    return usuario.emailVerificado ? 'VERIFICADO' : 'SIN_VERIFICAR';
+}
+
 export interface IUsuarioRepository {
     findAll(): Promise<IUsuario[]>;
+    findPaginado(
+        filtros: IFiltrosListadoUsuarios
+    ): Promise<IResultadoPaginadoUsuarios>;
     findById(id: number): Promise<IUsuario | undefined>;
     findByEmail(email: string): Promise<IUsuario | undefined>;
     existsById(id: number): Promise<boolean>;
@@ -155,6 +181,48 @@ export class UsuarioRepository implements IUsuarioRepository {
 
     async findAll(): Promise<IUsuario[]> {
         return this.usuarios.map((u) => ({ ...u }));
+    }
+
+    async findPaginado(
+        filtros: IFiltrosListadoUsuarios
+    ): Promise<IResultadoPaginadoUsuarios> {
+        const ahoraMs = (filtros.ahora ?? new Date()).getTime();
+        const termino = filtros.search?.trim().toLowerCase() ?? '';
+
+        const filtrados = this.usuarios.filter((u) => {
+            if (termino) {
+                const coincideTexto =
+                    u.nombre.toLowerCase().includes(termino) ||
+                    u.apellido.toLowerCase().includes(termino) ||
+                    u.email.toLowerCase().includes(termino);
+                if (!coincideTexto) {
+                    return false;
+                }
+            }
+
+            if (filtros.rol && u.rol !== filtros.rol) {
+                return false;
+            }
+
+            if (filtros.estado) {
+                if (derivarEstadoUsuario(u, ahoraMs) !== filtros.estado) {
+                    return false;
+                }
+            }
+
+            return true;
+        });
+
+        const page = Math.max(1, Math.trunc(filtros.page) || 1);
+        const limit = Math.max(1, Math.trunc(filtros.limit) || 10);
+        const startIndex = (page - 1) * limit;
+
+        return {
+            usuarios: filtrados
+                .slice(startIndex, startIndex + limit)
+                .map((u) => ({ ...u })),
+            total: filtrados.length,
+        };
     }
 
     async findById(id: number): Promise<IUsuario | undefined> {
@@ -347,6 +415,74 @@ export class PrismaUsuarioRepository implements IUsuarioRepository {
             orderBy: { id: 'asc' },
         });
         return registros.map(mapearUsuarioPrisma);
+    }
+
+    async findPaginado(
+        filtros: IFiltrosListadoUsuarios
+    ): Promise<IResultadoPaginadoUsuarios> {
+        const ahora = filtros.ahora ?? new Date();
+        const condicionesAnd: Prisma.UsuarioWhereInput[] = [];
+
+        const termino = filtros.search?.trim();
+        if (termino) {
+            condicionesAnd.push({
+                OR: [
+                    { nombre: { contains: termino, mode: 'insensitive' } },
+                    { apellido: { contains: termino, mode: 'insensitive' } },
+                    { email: { contains: termino, mode: 'insensitive' } },
+                ],
+            });
+        }
+
+        if (filtros.rol) {
+            condicionesAnd.push({
+                rol: filtros.rol as PrismaRolUsuario,
+            });
+        }
+
+        if (filtros.estado === 'BLOQUEADO') {
+            condicionesAnd.push({
+                bloqueadoHasta: { gt: ahora },
+            });
+        } else if (filtros.estado === 'VERIFICADO') {
+            condicionesAnd.push({
+                emailVerificado: true,
+                OR: [
+                    { bloqueadoHasta: null },
+                    { bloqueadoHasta: { lte: ahora } },
+                ],
+            });
+        } else if (filtros.estado === 'SIN_VERIFICAR') {
+            condicionesAnd.push({
+                emailVerificado: false,
+                OR: [
+                    { bloqueadoHasta: null },
+                    { bloqueadoHasta: { lte: ahora } },
+                ],
+            });
+        }
+
+        const where: Prisma.UsuarioWhereInput =
+            condicionesAnd.length > 0 ? { AND: condicionesAnd } : {};
+
+        const page = Math.max(1, Math.trunc(filtros.page) || 1);
+        const limit = Math.max(1, Math.trunc(filtros.limit) || 10);
+        const skip = (page - 1) * limit;
+
+        const [total, registros] = await Promise.all([
+            this.db.usuario.count({ where }),
+            this.db.usuario.findMany({
+                where,
+                orderBy: { id: 'asc' },
+                skip,
+                take: limit,
+            }),
+        ]);
+
+        return {
+            usuarios: registros.map(mapearUsuarioPrisma),
+            total,
+        };
     }
 
     async findById(id: number): Promise<IUsuario | undefined> {

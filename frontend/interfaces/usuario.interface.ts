@@ -1,5 +1,7 @@
 export type RolUsuario = 'ADMIN' | 'PRESTADOR' | 'USUARIO';
 
+export type EstadoUsuario = 'BLOQUEADO' | 'VERIFICADO' | 'SIN_VERIFICAR';
+
 export interface ITelefonoUsuario {
     codPais: string;
     codArea: string;
@@ -30,6 +32,8 @@ export interface IUsuario {
     radio?: number;
 
     // Datos de seguridad (solo pregunta y estado de bloqueo; nunca hashes en cliente)
+    emailVerificado?: boolean;
+    estado?: EstadoUsuario;
     preguntaSecreta?: string;
     bloqueadoHasta?: string;
     debeCambiarPassword?: boolean;
@@ -67,8 +71,9 @@ export interface RespuestaApi<T> {
 export interface IFiltrosUsuario {
     page?: number;
     limit?: number;
-    search?: string; // Busca por nombre, email o localidad/provincia
+    search?: string; // Busca por nombre, apellido o email
     rol?: RolUsuario;
+    estado?: EstadoUsuario;
     sortBy?: keyof IUsuario;
     order?: 'asc' | 'desc';
 }
