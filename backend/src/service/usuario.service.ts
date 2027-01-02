@@ -5,9 +5,13 @@ import { IPrestador } from '../interfaces/prestador.interface';
 import { ITokenSeguridadRepository } from '../interfaces/tokenSeguridad.interface';
 import { IUbicacion } from '../interfaces/ubicacion.interface';
 import {
+    ESTADOS_USUARIO_VALIDOS,
+    EstadoUsuario,
     IActualizarUsuarioPayload,
     IUsuario,
     IUsuarioPublico,
+    ROLES_USUARIO_VALIDOS,
+    RolUsuario,
 } from '../interfaces/usuario.interface';
 import {
     tokenSeguridadPostgresRepositorySingleton,
@@ -20,6 +24,7 @@ import {
     ubicacionRepositorySingleton,
 } from '../repository/ubicacion.repository';
 import {
+    derivarEstadoUsuario,
     IDatosUbicacionBusqueda,
     IUsuarioRepository,
     usuarioPostgresRepositorySingleton,
@@ -200,7 +205,8 @@ export class UsuarioService {
 
     private async proyectarPublico(
         usuario: IUsuario,
-        ubicacionesMapa?: Map<number, IUbicacion>
+        ubicacionesMapa?: Map<number, IUbicacion>,
+        ahoraMs: number = Date.now()
     ): Promise<IUsuarioPublico> {
         const {
             passwordHash: _passwordHash,
@@ -221,12 +227,15 @@ export class UsuarioService {
 
         const bloqueoVigente =
             datosPublicos.bloqueadoHasta &&
-            new Date(datosPublicos.bloqueadoHasta).getTime() > Date.now()
+            new Date(datosPublicos.bloqueadoHasta).getTime() > ahoraMs
                 ? datosPublicos.bloqueadoHasta
                 : undefined;
 
+        const estado = derivarEstadoUsuario(usuario, ahoraMs);
+
         return {
             ...datosPublicos,
+            estado,
             bloqueadoHasta: bloqueoVigente,
             ...(ubicacion
                 ? {
@@ -262,60 +271,77 @@ export class UsuarioService {
     async listarUsuarios(
         page: number = 1,
         limit: number = 10,
-        search: string = ''
+        search: string = '',
+        filtrosExtra?: {
+            rol?: string;
+            estado?: string;
+            ahora?: Date;
+        }
     ) {
+        const pageNormalizada = Math.max(1, Math.trunc(page) || 1);
+        const limitNormalizado = Math.max(1, Math.trunc(limit) || 10);
+        const searchLimpio = typeof search === 'string' ? search.trim() : '';
+
+        let rolValidado: RolUsuario | undefined;
+        if (filtrosExtra?.rol !== undefined && filtrosExtra.rol.trim() !== '') {
+            const rolNormalizado = filtrosExtra.rol.trim().toUpperCase();
+            if (!ROLES_USUARIO_VALIDOS.includes(rolNormalizado as RolUsuario)) {
+                throw new ErrorValidacionUsuario(
+                    `Rol inválido. Valores permitidos: ${ROLES_USUARIO_VALIDOS.join(', ')}`
+                );
+            }
+            rolValidado = rolNormalizado as RolUsuario;
+        }
+
+        let estadoValidado: EstadoUsuario | undefined;
+        if (
+            filtrosExtra?.estado !== undefined &&
+            filtrosExtra.estado.trim() !== ''
+        ) {
+            const estadoNormalizado = filtrosExtra.estado.trim().toUpperCase();
+            if (
+                !ESTADOS_USUARIO_VALIDOS.includes(
+                    estadoNormalizado as EstadoUsuario
+                )
+            ) {
+                throw new ErrorValidacionUsuario(
+                    `Estado inválido. Valores permitidos: ${ESTADOS_USUARIO_VALIDOS.join(', ')}`
+                );
+            }
+            estadoValidado = estadoNormalizado as EstadoUsuario;
+        }
+
+        const ahora = filtrosExtra?.ahora ?? new Date();
         const repo = this.obtenerRepo();
-        const [todosUsuarios, ubicaciones] = await Promise.all([
-            repo.findAll(),
-            repo.findAllUbicaciones(),
-        ]);
+        const { usuarios, total } = await repo.findPaginado({
+            page: pageNormalizada,
+            limit: limitNormalizado,
+            ...(searchLimpio ? { search: searchLimpio } : {}),
+            ...(rolValidado ? { rol: rolValidado } : {}),
+            ...(estadoValidado ? { estado: estadoValidado } : {}),
+            ahora,
+        });
+
+        const ubicaciones =
+            usuarios.length > 0 ? await repo.findAllUbicaciones() : [];
         const ubicacionesMapa = new Map<number, IUbicacion>(
             ubicaciones.map((ub) => [ub.id, ub])
         );
-        let usuarios = todosUsuarios;
 
-        if (search) {
-            const searchNormalizado = normalizarTexto(search);
-
-            usuarios = usuarios.filter((u) => {
-                const ubicacion =
-                    u.ubicacionId !== undefined
-                        ? ubicacionesMapa.get(u.ubicacionId)
-                        : undefined;
-                const localidad = ubicacion ? ubicacion.localidad : '';
-                const provincia = ubicacion ? ubicacion.provincia : '';
-
-                const email = normalizarTexto(u.email);
-                const nombre = normalizarTexto(u.nombre);
-                const apellido = normalizarTexto(u.apellido);
-                const localidadNormalizada = normalizarTexto(localidad);
-                const provinciaNormalizada = normalizarTexto(provincia);
-
-                return (
-                    email.includes(searchNormalizado) ||
-                    nombre.includes(searchNormalizado) ||
-                    apellido.includes(searchNormalizado) ||
-                    localidadNormalizada.includes(searchNormalizado) ||
-                    provinciaNormalizada.includes(searchNormalizado)
-                );
-            });
-        }
-
-        const total = usuarios.length;
-        const startIndex = (page - 1) * limit;
+        const ahoraMs = ahora.getTime();
         const items = await Promise.all(
-            usuarios
-                .slice(startIndex, startIndex + limit)
-                .map((u) => this.proyectarPublico(u, ubicacionesMapa))
+            usuarios.map((u) =>
+                this.proyectarPublico(u, ubicacionesMapa, ahoraMs)
+            )
         );
 
         return {
             items,
             meta: {
-                page,
-                limit,
+                page: pageNormalizada,
+                limit: limitNormalizado,
                 total,
-                totalPages: Math.ceil(total / limit) || 1,
+                totalPages: Math.ceil(total / limitNormalizado) || 1,
             },
         };
     }

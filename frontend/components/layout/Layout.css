@@ -216,6 +216,21 @@
   color: #16A34A;
 }
 
+.badge-verificado {
+  background-color: #DCFCE7;
+  color: #166534;
+}
+
+.badge-sin_verificar {
+  background-color: #FEF3C7;
+  color: #92400E;
+}
+
+.badge-bloqueado {
+  background-color: #FEE2E2;
+  color: #B91C1C;
+}
+
 /* Paginación */
 .pagination {
   display: flex;
@@ -380,13 +395,38 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 1rem;
   margin-bottom: 1.5rem;
 }
 
+.usuarios-filtros {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  flex: 1;
+}
+
 .search-bar-flex .search-input {
   margin-bottom: 0;
-  max-width: 400px;
+  max-width: 340px;
+}
+
+.filter-select {
+  padding: 0.75rem 1rem;
+  border: 1px solid #CBD5E1;
+  border-radius: 8px;
+  font-size: 0.95rem;
+  color: #334155;
+  background-color: #FFFFFF;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.2s;
+}
+
+.filter-select:focus {
+  border-color: #3B82F6;
 }
 
 /* Link */
