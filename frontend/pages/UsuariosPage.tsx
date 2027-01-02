@@ -18,6 +18,7 @@ import {
     ETIQUETAS_ESTADO_USUARIO,
     obtenerUsuariosPaginados,
 } from '../services/usuarios.service';
+import { exportarUsuariosPdfDesdeBackend } from '../services/exportarUsuarios.service';
 
 export const UsuariosPage = () => {
     const [usuarioActual, setUsuarioActual] = useState<IUsuarioSesion | null>(
@@ -34,10 +35,13 @@ export const UsuariosPage = () => {
     const [totalItems, setTotalItems] = useState(0);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [exportando, setExportando] = useState(false);
+    const [exportandoFormato, setExportandoFormato] = useState<
+        'xlsx' | 'pdf' | null
+    >(null);
     const [errorExportacion, setErrorExportacion] = useState<string | null>(
         null
     );
+    const exportando = exportandoFormato !== null;
 
     const searchDebounced = useDebounce(search, 300);
     const solicitudIdRef = useRef(0);
@@ -137,22 +141,25 @@ export const UsuariosPage = () => {
     const handleSearch = (e: React.ChangeEvent<HTMLInputElement>) => {
         setSearch(e.target.value);
         setPage(1);
+        setErrorExportacion(null);
     };
 
     const handleRolChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         setRol(e.target.value as RolUsuario | '');
         setPage(1);
+        setErrorExportacion(null);
     };
 
     const handleEstadoChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         setEstado(e.target.value as EstadoUsuario | '');
         setPage(1);
+        setErrorExportacion(null);
     };
 
     const handleExport = async () => {
         if (exportando) return;
 
-        setExportando(true);
+        setExportandoFormato('xlsx');
         setErrorExportacion(null);
 
         try {
@@ -194,7 +201,36 @@ export const UsuariosPage = () => {
                     : 'No se pudo exportar el padrón de usuarios.'
             );
         } finally {
-            setExportando(false);
+            setExportandoFormato(null);
+        }
+    };
+
+    const handleExportPdf = async () => {
+        if (exportando) return;
+
+        setExportandoFormato('pdf');
+        setErrorExportacion(null);
+
+        try {
+            await exportarUsuariosPdfDesdeBackend(
+                {
+                    search: searchDebounced,
+                    rol,
+                    estado,
+                },
+                {
+                    usuarioActual,
+                    totalEstimado: totalItems,
+                }
+            );
+        } catch (err) {
+            setErrorExportacion(
+                err instanceof Error
+                    ? err.message
+                    : 'No se pudo exportar el padrón de usuarios a PDF.'
+            );
+        } finally {
+            setExportandoFormato(null);
         }
     };
 
@@ -238,21 +274,41 @@ export const UsuariosPage = () => {
                         <option value="BLOQUEADO">Bloqueado</option>
                     </select>
                 </div>
-                {errorExportacion && (
-                    <div className="error-state" role="alert">
-                        {errorExportacion}
-                    </div>
-                )}
-                <button
-                    onClick={handleExport}
-                    className="btn-export"
-                    disabled={
-                        exportando || loading || search !== searchDebounced
-                    }
-                >
-                    {exportando ? 'Exportando...' : '📥 Exportar a Excel'}
-                </button>
+                <div className="usuarios-export-acciones">
+                    <button
+                        type="button"
+                        onClick={handleExport}
+                        className="btn-export"
+                        disabled={
+                            exportando || loading || search !== searchDebounced
+                        }
+                    >
+                        {exportandoFormato === 'xlsx'
+                            ? 'Exportando...'
+                            : '📥 Exportar a Excel'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleExportPdf}
+                        className="btn-export btn-export--pdf"
+                        disabled={
+                            exportando || loading || search !== searchDebounced
+                        }
+                    >
+                        {exportandoFormato === 'pdf'
+                            ? 'Exportando PDF...'
+                            : '📄 Exportar a PDF'}
+                    </button>
+                </div>
             </div>
+            {errorExportacion && (
+                <div
+                    className="error-state usuarios-export-aviso"
+                    role="alert"
+                >
+                    {errorExportacion}
+                </div>
+            )}
 
             {loading ? (
                 <div className="loading-state">Cargando usuarios...</div>

@@ -386,8 +386,38 @@
   transition: background-color 0.2s;
 }
 
-.btn-export:hover {
+.btn-export:hover:not(:disabled) {
   background-color: #059669;
+}
+
+.btn-export:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.btn-export--pdf {
+  background-color: #286088;
+}
+
+.btn-export--pdf:hover:not(:disabled) {
+  background-color: #1E4969;
+}
+
+.usuarios-export-acciones {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.usuarios-export-aviso {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  background-color: #FEF2F2;
+  color: #B91C1C;
+  border: 1px solid #FECACA;
+  font-size: 0.9rem;
 }
 
 /* Barra de búsqueda  */
